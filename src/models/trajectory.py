@@ -32,8 +32,8 @@ class TrajectorySegment:
     flight_identifier: int
     sequence: int
 
-    segment_length: float | None = None
-    segment_parity_colour: int | None = None
+    segment_length: float
+    segment_parity_colour: int
 
 
 @dataclass
