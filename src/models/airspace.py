@@ -1,68 +1,139 @@
 from dataclasses import dataclass, field
 from datetime import date, time
 
-from shapely.geometry import Polygon
+
+# ---------------------------------------------------------
+# Common header used by SPC, CFG and COS files
+# ---------------------------------------------------------
+
+@dataclass
+class FileHeader:
+    marker: str
+    file_type: str
+    version: int
+    airac_cycle: int
+    airac_start_date: date
+    airac_end_date: date
+    number_of_records: int
+    datasource: str
+
+
+# =========================================================
+# ARE - Airblocks
+# =========================================================
+
+@dataclass
+class AirspacePoint:
+    latitude: float
+    longitude: float
 
 
 @dataclass
 class Airblock:
+    number_of_points: int
+
+    label_latitude: float
+    label_longitude: float
+
+    flights: float
+
+    bottom_level: float
+    top_level: float
+
+    surface: float
+    sector_num: float
+    flight_time: float
+    traffic_density: float
+
+    x_mileage: float
+    route_extension: float
+
+    value_1: float
+    value_2: float
+
     name: str
-    polygon: Polygon
-    bottom_fl: float
-    top_fl: float
+
+    points: list[AirspacePoint] = field(default_factory=list)
+
+
+# =========================================================
+# SLS - Elementary sectors
+# =========================================================
+
+@dataclass
+class SectorListRecord:
+    sector_name: str
+    volume_sign: str
+    volume_name: str
+    volume_bottom_level: float
+    volume_top_level: float
+
+
+# =========================================================
+# SPC - Airspace / collapsed sectors
+# =========================================================
+
+@dataclass
+class SubAirspace:
+    marker: str
+    name: str
+    airspace_type: str
 
 
 @dataclass
-class SectorAirblock:
+class SpcAirspace:
+    marker: str
+
+    airspace_id: str
     name: str
-    bottom_fl: float
-    top_fl: float
+    airspace_type: str
+
+    number_of_sub_airspaces: int
+    category: str
+
+    sub_airspaces: list[SubAirspace] = field(default_factory=list)
 
 
 @dataclass
-class ElementarySector:
-    name: str
-    airblocks: list[SectorAirblock] = field(default_factory=list)
+class SpcFile:
+    header: FileHeader
+    airspaces: list[SpcAirspace] = field(default_factory=list)
 
 
-@dataclass
-class CollapsedSector:
-    name: str
-    members: list[str] = field(default_factory=list)
-
+# =========================================================
+# CFG - Configurations
+# =========================================================
 
 @dataclass
-class Configuration:
+class ConfigurationRecord:
     acc_name: str
-    name: str
-    sectors: list[str] = field(default_factory=list)
+    configuration_name: str
+    sector_name: str
 
 
 @dataclass
-class OpeningPeriod:
+class ConfigurationFile:
+    header: FileHeader
+    records: list[ConfigurationRecord] = field(default_factory=list)
+
+
+# =========================================================
+# COS - Opening scheme
+# =========================================================
+
+@dataclass
+class OpeningSchemeRecord:
     date: date
     acc_name: str
+
     start_time: time
     end_time: time
+
     configuration_name: str
+    origin: str
 
 
 @dataclass
-class Airspace:
-    airblocks: dict[str, Airblock] = field(default_factory=dict)
-
-    elementary_sectors: dict[str, ElementarySector] = field(
-        default_factory=dict
-    )
-
-    collapsed_sectors: dict[str, CollapsedSector] = field(
-        default_factory=dict
-    )
-
-    configurations: dict[str, Configuration] = field(
-        default_factory=dict
-    )
-
-    opening_scheme: list[OpeningPeriod] = field(
-        default_factory=list
-    )
+class OpeningSchemeFile:
+    header: FileHeader
+    records: list[OpeningSchemeRecord] = field(default_factory=list)

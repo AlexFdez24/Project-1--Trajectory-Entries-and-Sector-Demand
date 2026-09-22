@@ -9,7 +9,8 @@ class Demand:
     window_start: datetime
     window_end: datetime
 
-    value: int
+    demand: int
+
     capacity: float | None = None
 
     @property
@@ -17,4 +18,4 @@ class Demand:
         if self.capacity is None:
             return False
 
-        return self.value > self.capacity
+        return self.demand > self.capacity
