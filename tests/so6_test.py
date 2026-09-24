@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from datetime import date, time
 
@@ -161,3 +162,48 @@ def test_so6_keeps_coordinates_in_minutes(tmp_path):
     assert segment.lon_begin == pytest.approx(
         -213.650000
     )
+
+def test_parse_so6_on_real_project_file():
+    real_file = Path("data/20160728Initial_initial.so6")
+
+    if not real_file.exists():
+        pytest.skip("20160728Initial_initial.so6 no está en data/")
+
+    segments = parse_so6_segments(real_file)
+
+    # The real file must contain trajectory segments
+    assert len(segments) > 0
+
+    # Check that every segment has all 20 fields correctly parsed
+    for segment in segments:
+        assert segment.segment_identifier
+        assert segment.origin
+        assert segment.destination
+        assert segment.aircraft_type
+
+        assert segment.time_begin is not None
+        assert segment.time_end is not None
+
+        assert isinstance(segment.fl_begin, int)
+        assert isinstance(segment.fl_end, int)
+
+        assert segment.status in (0, 1, 2)
+
+        assert segment.call_sign
+
+        assert segment.date_begin is not None
+        assert segment.date_end is not None
+
+        assert isinstance(segment.lat_begin, float)
+        assert isinstance(segment.lon_begin, float)
+        assert isinstance(segment.lat_end, float)
+        assert isinstance(segment.lon_end, float)
+
+        assert isinstance(segment.flight_identifier, int)
+        assert segment.sequence >= 1
+
+        assert isinstance(segment.segment_length, float)
+        assert segment.segment_length >= 0
+
+        assert isinstance(segment.segment_parity_colour, int)
+        assert 0 <= segment.segment_parity_colour <= 9

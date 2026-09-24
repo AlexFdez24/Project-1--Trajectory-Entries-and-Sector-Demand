@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from datetime import date
 
@@ -88,3 +89,47 @@ X;ABC;NAS
 
     with pytest.raises(ValueError):
         parse_spc(file_path)
+
+def test_parse_spc_on_real_project_file():
+    real_file = Path("data/Airspace_1608.spc")
+
+    if not real_file.exists():
+        pytest.skip("Airspace_1608.spc no está en data/")
+
+    result = parse_spc(real_file)
+
+    # Real file has no full header
+    assert result.header is None
+
+    # First line contains the NM AIRAC cycle
+    assert result.airac_cycle == 6164
+
+    # File must contain airspaces
+    assert len(result.airspaces) > 0
+
+    first = result.airspaces[0]
+
+    assert first.marker == "A"
+    assert first.airspace_id == "AFI"
+    assert first.name == "AFRICA"
+    assert first.airspace_type == "AREA"
+    assert first.number_of_sub_airspaces == 24
+
+    # Real file does not provide category
+    assert first.category is None
+
+    for airspace in result.airspaces:
+        assert airspace.marker == "A"
+        assert airspace.airspace_id
+        assert airspace.name
+        assert airspace.airspace_type
+
+        assert (
+            len(airspace.sub_airspaces)
+            == airspace.number_of_sub_airspaces
+        )
+
+        for sub_airspace in airspace.sub_airspaces:
+            assert sub_airspace.marker == "S"
+            assert sub_airspace.name
+            assert sub_airspace.airspace_type

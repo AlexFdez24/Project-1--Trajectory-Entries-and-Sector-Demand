@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from datetime import date, time
 
@@ -64,3 +65,25 @@ INVALID_DATE;BIRDCTA;00:00;23:59;CONF1;E
 
     with pytest.raises(ValueError):
         parse_cos(file_path)
+
+def test_parse_cos_on_real_project_file():
+    real_file = Path("data/OpeningScheme_1608.cos")
+
+    if not real_file.exists():
+        pytest.skip("OpeningScheme_1608.cos no está en data/")
+
+    result = parse_cos(real_file)
+
+    # The real file has no header
+    assert result.header is None
+
+    # It must contain records
+    assert len(result.records) > 0
+
+    for record in result.records:
+        assert record.date is not None
+        assert record.acc_name
+        assert record.start_time is not None
+        assert record.end_time is not None
+        assert record.configuration_name
+        assert record.origin in ("E", "T")

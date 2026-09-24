@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from src.parsers.sls_parser import parse_sls
 
@@ -54,3 +55,26 @@ def test_sls_invalid_record(tmp_path):
 
     with pytest.raises(ValueError):
         parse_sls(file_path)
+
+def test_parse_sls_on_real_project_file():
+    real_file = Path("data/sectors_1608.sls")
+
+    if not real_file.exists():
+        pytest.skip("sectors_1608.sls no está en data/")
+
+    records = parse_sls(real_file)
+
+    # The real file must contain records
+    assert len(records) > 0
+
+    # Check that every record has been parsed correctly
+    for record in records:
+        assert record.sector_name
+        assert record.volume_sign
+        assert record.volume_name
+
+        assert record.volume_bottom_level is not None
+        assert record.volume_top_level is not None
+
+        assert isinstance(record.volume_bottom_level, float)
+        assert isinstance(record.volume_top_level, float)

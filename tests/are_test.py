@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from src.parsers.are_parser import parse_are
 from src.models.airspace import AirspacePoint
@@ -115,3 +116,28 @@ def test_are_missing_points(tmp_path):
 
     with pytest.raises(ValueError):
         parse_are(file_path)
+
+
+def test_parse_are_on_real_project_file():
+    real_file = Path("data/sectors_1608.are")
+
+    if not real_file.exists():
+        pytest.skip("sectors_1608.are no está en data/")
+
+    airblocks = parse_are(real_file)
+
+    assert len(airblocks) > 0
+
+    for airblock in airblocks:
+        assert airblock.name
+        assert airblock.number_of_points > 0
+        assert len(airblock.points) == airblock.number_of_points
+
+        assert airblock.bottom_level is not None
+        assert airblock.top_level is not None
+
+        assert all(
+            isinstance(point.latitude, float)
+            and isinstance(point.longitude, float)
+            for point in airblock.points
+        )

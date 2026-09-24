@@ -83,23 +83,22 @@ class SubAirspace:
 @dataclass
 class SpcAirspace:
     marker: str
-
     airspace_id: str
     name: str
     airspace_type: str
-
     number_of_sub_airspaces: int
-    category: str
+    category: str | None = None
 
     sub_airspaces: list[SubAirspace] = field(default_factory=list)
 
 
 @dataclass
 class SpcFile:
-    header: FileHeader
+    header: FileHeader | None
+    airac_cycle: int | None
     airspaces: list[SpcAirspace] = field(default_factory=list)
 
-
+    
 # ---------------------------------------------------------
 # CFG - Configurations
 # ---------------------------------------------------------
@@ -135,5 +134,5 @@ class OpeningSchemeRecord:
 
 @dataclass
 class OpeningSchemeFile:
-    header: FileHeader
+    header: FileHeader | None
     records: list[OpeningSchemeRecord] = field(default_factory=list)

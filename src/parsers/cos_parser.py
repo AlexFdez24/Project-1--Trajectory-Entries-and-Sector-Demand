@@ -24,43 +24,63 @@ def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
     if not lines:
         raise ValueError("Empty COS file")
 
+    header = None
+    start_index = 0
 
-    header_line_number, header_line = lines[0]
-    fields = [field.strip() for field in header_line.split(";")]
+    # --------------------------------------------------
+    # Optional header
+    # --------------------------------------------------
 
-    if len(fields) != 8:
-        raise ValueError(
-            f"Invalid COS header at line {header_line_number}"
-        )
+    first_line_number, first_line = lines[0]
 
-    try:
-        header = FileHeader(
-            marker=fields[0],
-            file_type=fields[1],
-            version=int(fields[2]),
-            airac_cycle=int(fields[3]),
-            airac_start_date=datetime.strptime(
-                fields[4],
-                "%Y%m%d",
-            ).date(),
-            airac_end_date=datetime.strptime(
-                fields[5],
-                "%Y%m%d",
-            ).date(),
-            number_of_records=int(fields[6]),
-            datasource=fields[7],
-        )
+    if first_line.startswith("#;"):
+        fields = [
+            field.strip()
+            for field in first_line.split(";")
+        ]
 
-    except ValueError as error:
-        raise ValueError(
-            f"Invalid COS header: {header_line}"
-        ) from error
+        if len(fields) != 8:
+            raise ValueError(
+                f"Invalid COS header at line {first_line_number}"
+            )
 
+        try:
+            header = FileHeader(
+                marker=fields[0],
+                file_type=fields[1],
+                version=int(fields[2]),
+                airac_cycle=int(fields[3]),
+                airac_start_date=datetime.strptime(
+                    fields[4],
+                    "%Y%m%d",
+                ).date(),
+                airac_end_date=datetime.strptime(
+                    fields[5],
+                    "%Y%m%d",
+                ).date(),
+                number_of_records=int(fields[6]),
+                datasource=fields[7],
+            )
+
+        except ValueError as error:
+            raise ValueError(
+                f"Invalid COS header: {first_line}"
+            ) from error
+
+        # Records start after the header
+        start_index = 1
+
+    # --------------------------------------------------
+    # Records
+    # --------------------------------------------------
 
     records = []
 
-    for line_number, line in lines[1:]:
-        fields = [field.strip() for field in line.split(";")]
+    for line_number, line in lines[start_index:]:
+        fields = [
+            field.strip()
+            for field in line.split(";")
+        ]
 
         if len(fields) != 6:
             raise ValueError(
