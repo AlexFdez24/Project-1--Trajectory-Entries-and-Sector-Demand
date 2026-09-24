@@ -24,9 +24,6 @@ def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
     if not lines:
         raise ValueError("Empty COS file")
 
-    # --------------------------------------------------
-    # File header
-    # --------------------------------------------------
 
     header_line_number, header_line = lines[0]
     fields = [field.strip() for field in header_line.split(";")]
@@ -59,9 +56,6 @@ def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
             f"Invalid COS header: {header_line}"
         ) from error
 
-    # --------------------------------------------------
-    # Records
-    # --------------------------------------------------
 
     records = []
 
