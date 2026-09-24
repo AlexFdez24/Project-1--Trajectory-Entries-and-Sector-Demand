@@ -4,12 +4,8 @@ from pathlib import Path
 import pytest
 
 from src.models.airspace import ConfigurationFile, ConfigurationRecord, FileHeader
-from src.parsers.cfg import parse_cfg
+from src.parsers.cfg_parser import parse_cfg
 
-
-# ---------------------------------------------------------
-# Files without a header (e.g. Configuration_1608.cfg)
-# ---------------------------------------------------------
 
 def test_parse_cfg_without_header(tmp_path: Path) -> None:
     file_path = tmp_path / "no_header.cfg"
@@ -70,10 +66,6 @@ def test_parse_cfg_strips_whitespace_around_fields(tmp_path: Path) -> None:
     )
 
 
-# ---------------------------------------------------------
-# Files with a header
-# ---------------------------------------------------------
-
 def test_parse_cfg_with_header(tmp_path: Path) -> None:
     file_path = tmp_path / "with_header.cfg"
     file_path.write_text(
@@ -117,10 +109,6 @@ def test_parse_cfg_with_header_and_several_records(tmp_path: Path) -> None:
     assert result.header is not None
     assert result.header.airac_cycle == 383
 
-
-# ---------------------------------------------------------
-# Errors
-# ---------------------------------------------------------
 
 def test_parse_cfg_raises_file_not_found_error(tmp_path: Path) -> None:
     missing_file = tmp_path / "missing.cfg"
@@ -177,10 +165,6 @@ def test_parse_cfg_error_message_includes_line_number(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="line 2"):
         parse_cfg(file_path)
 
-
-# ---------------------------------------------------------
-# Con el fichero real del proyecto (si está disponible)
-# ---------------------------------------------------------
 
 def test_parse_cfg_on_real_project_file() -> None:
     real_file = Path("data/Configuration_1608.cfg")
