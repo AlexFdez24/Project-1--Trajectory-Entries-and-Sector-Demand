@@ -43,6 +43,7 @@ from src.models.sectors import (
 from src.services.airspace_builder import build_airspace, COLLAPSED_SECTOR_TYPES
 from src.models.airspace import (
     Airblock,
+    FileHeader,
     SectorListRecord,
     SpcFile,
     SpcAirspace,
@@ -52,6 +53,20 @@ from src.models.airspace import (
     OpeningSchemeFile,
     OpeningSchemeRecord,
 )
+
+
+def _dummy_header(file_type: str = "SPC") -> FileHeader:
+    """Return a FileHeader with dummy values for use in tests."""
+    return FileHeader(
+        marker="H",
+        file_type=file_type,
+        version="1.0",
+        airac_cycle="1402",
+        airac_start_date="2014-02-06",
+        airac_end_date="2014-03-05",
+        number_of_records=0,
+        datasource="TEST",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -112,43 +127,53 @@ def airspace() -> Airspace:
     ]
 
     # -- SPC file ----------------------------------------------------------
-    spc_file = SpcFile(airspaces=[
-        SpcAirspace(
-            marker="A",
-            airspace_id="CS_1",
-            name="CS_1",
-            airspace_type="CS",
-            number_of_sub_airspaces=2,
-            category="",
-            sub_airspaces=[
-                SubAirspace(marker="S", name="ES_1", airspace_type="ES"),
-                SubAirspace(marker="S", name="ES_2", airspace_type="ES"),
-            ],
-        )
-    ])
+    spc_file = SpcFile(
+        header=_dummy_header("SPC"),
+        airac_cycle="1402",
+        airspaces=[
+            SpcAirspace(
+                marker="A",
+                airspace_id="CS_1",
+                name="CS_1",
+                airspace_type="CS",
+                number_of_sub_airspaces=2,
+                category="",
+                sub_airspaces=[
+                    SubAirspace(marker="S", name="ES_1", airspace_type="ES"),
+                    SubAirspace(marker="S", name="ES_2", airspace_type="ES"),
+                ],
+            )
+        ],
+    )
 
     # -- CFG file ----------------------------------------------------------
-    cfg_file = ConfigurationFile(records=[
-        ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_1", sector_name="ES_1"),
-        ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_2", sector_name="CS_1"),
-    ])
+    cfg_file = ConfigurationFile(
+        header=_dummy_header("CFG"),
+        records=[
+            ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_1", sector_name="ES_1"),
+            ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_2", sector_name="CS_1"),
+        ],
+    )
 
     # -- COS file ----------------------------------------------------------
     day = date(2014, 2, 6)
-    cos_file = OpeningSchemeFile(records=[
-        OpeningSchemeRecord(
-            date=day, acc_name="TESTACC", configuration_name="CONF_1",
-            start_time=time(6, 0), end_time=time(11, 59), origin="P",
-        ),
-        OpeningSchemeRecord(
-            date=day, acc_name="TESTACC", configuration_name="CONF_2",
-            start_time=time(12, 0), end_time=time(19, 59), origin="P",
-        ),
-        OpeningSchemeRecord(
-            date=day, acc_name="TESTACC", configuration_name="CONF_1",
-            start_time=time(20, 0), end_time=time(23, 59), origin="P",
-        ),
-    ])
+    cos_file = OpeningSchemeFile(
+        header=_dummy_header("COS"),
+        records=[
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_1",
+                start_time=time(6, 0), end_time=time(11, 59), origin="P",
+            ),
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_2",
+                start_time=time(12, 0), end_time=time(19, 59), origin="P",
+            ),
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_1",
+                start_time=time(20, 0), end_time=time(23, 59), origin="P",
+            ),
+        ],
+    )
 
     return build_airspace(
         airblocks=[ab_A1, ab_A2, ab_A3, ab_A4],
