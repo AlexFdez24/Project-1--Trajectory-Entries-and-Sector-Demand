@@ -95,14 +95,14 @@ def build_airspace(
 
     for rec in sector_list:
         es = elementary_sectors.setdefault(rec.sector_name, ElementarySector(name=rec.sector_name))
-        ab = airblock_index.get(rec.airblock_name)
+        ab = airblock_index.get(rec.volume_name)
         if ab is None:
-            unresolved.append(rec.airblock_name)
+            unresolved.append(rec.volume_name)
             continue
         volume = Volume(
-            airblock_name=rec.airblock_name,
-            bottom_level=rec.bottom_level,
-            top_level=rec.top_level,
+            airblock_name=rec.volume_name,
+            bottom_level=rec.volume_bottom_level,
+            top_level=rec.volume_top_level,
             points=list(ab.points),
         )
         es.volumes.append(volume)
@@ -150,7 +150,7 @@ def build_airspace(
             if acc_set is not None and rec.acc_name not in acc_set:
                 continue
             period = OpeningPeriod(
-                day=rec.day,
+                day=rec.date,
                 acc_name=rec.acc_name,
                 configuration_name=rec.configuration_name,
                 start_time=rec.start_time,

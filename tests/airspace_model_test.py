@@ -68,6 +68,28 @@ def _rect(lon_min, lon_max, lat_min, lat_max) -> list[AirspacePoint]:
     ]
 
 
+def _make_airblock(name: str, points: list[AirspacePoint]) -> Airblock:
+    """Create an Airblock with dummy header values (only name and points matter for tests)."""
+    return Airblock(
+        name=name,
+        number_of_points=len(points),
+        label_latitude=0.0,
+        label_longitude=0.0,
+        flights=0,
+        bottom_level=0.0,
+        top_level=660.0,
+        surface=0,
+        sector_num=0,
+        flight_time=0.0,
+        traffic_density=0.0,
+        x_mileage=0,
+        route_extension=0,
+        value_1=0,
+        value_2=0,
+        points=points,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixture
 # ---------------------------------------------------------------------------
@@ -76,27 +98,31 @@ def _rect(lon_min, lon_max, lat_min, lat_max) -> list[AirspacePoint]:
 def airspace() -> Airspace:
     """Return a small, self-consistent Airspace for testing."""
     # -- Airblocks ---------------------------------------------------------
-    ab_A1 = Airblock(name="A1", points=_rect(0, 10, 0, 10))
-    ab_A2 = Airblock(name="A2", points=_rect(5, 15, 0, 10))
-    ab_A3 = Airblock(name="A3", points=_rect(0, 10, 5, 15))
-    ab_A4 = Airblock(name="A4", points=_rect(5, 15, 5, 15))
+    ab_A1 = _make_airblock("A1", _rect(0, 10, 0, 10))
+    ab_A2 = _make_airblock("A2", _rect(5, 15, 0, 10))
+    ab_A3 = _make_airblock("A3", _rect(0, 10, 5, 15))
+    ab_A4 = _make_airblock("A4", _rect(5, 15, 5, 15))
 
     # -- SLS records -------------------------------------------------------
     sls = [
-        SectorListRecord(sector_name="ES_1", airblock_name="A1", bottom_level=0.0,   top_level=245.0),
-        SectorListRecord(sector_name="ES_1", airblock_name="A2", bottom_level=0.0,   top_level=245.0),
-        SectorListRecord(sector_name="ES_2", airblock_name="A3", bottom_level=245.0, top_level=660.0),
-        SectorListRecord(sector_name="ES_2", airblock_name="A4", bottom_level=245.0, top_level=660.0),
+        SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A1", volume_bottom_level=0.0,   volume_top_level=245.0),
+        SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A2", volume_bottom_level=0.0,   volume_top_level=245.0),
+        SectorListRecord(sector_name="ES_2", volume_sign="+", volume_name="A3", volume_bottom_level=245.0, volume_top_level=660.0),
+        SectorListRecord(sector_name="ES_2", volume_sign="+", volume_name="A4", volume_bottom_level=245.0, volume_top_level=660.0),
     ]
 
     # -- SPC file ----------------------------------------------------------
     spc_file = SpcFile(airspaces=[
         SpcAirspace(
+            marker="A",
+            airspace_id="CS_1",
             name="CS_1",
             airspace_type="CS",
+            number_of_sub_airspaces=2,
+            category="",
             sub_airspaces=[
-                SubAirspace(name="ES_1"),
-                SubAirspace(name="ES_2"),
+                SubAirspace(marker="S", name="ES_1", airspace_type="ES"),
+                SubAirspace(marker="S", name="ES_2", airspace_type="ES"),
             ],
         )
     ])
@@ -111,15 +137,15 @@ def airspace() -> Airspace:
     day = date(2014, 2, 6)
     cos_file = OpeningSchemeFile(records=[
         OpeningSchemeRecord(
-            day=day, acc_name="TESTACC", configuration_name="CONF_1",
+            date=day, acc_name="TESTACC", configuration_name="CONF_1",
             start_time=time(6, 0), end_time=time(11, 59), origin="P",
         ),
         OpeningSchemeRecord(
-            day=day, acc_name="TESTACC", configuration_name="CONF_2",
+            date=day, acc_name="TESTACC", configuration_name="CONF_2",
             start_time=time(12, 0), end_time=time(19, 59), origin="P",
         ),
         OpeningSchemeRecord(
-            day=day, acc_name="TESTACC", configuration_name="CONF_1",
+            date=day, acc_name="TESTACC", configuration_name="CONF_1",
             start_time=time(20, 0), end_time=time(23, 59), origin="P",
         ),
     ])
