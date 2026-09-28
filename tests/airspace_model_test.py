@@ -1,4 +1,4 @@
-"""Tests for the linked airspace domain model (sectors.py + airspace_builder.py).
+"""Tests for the linked airspace domain model (sectors.py + airspace_builder.py)..
 
 Fixture airspace
 ----------------
