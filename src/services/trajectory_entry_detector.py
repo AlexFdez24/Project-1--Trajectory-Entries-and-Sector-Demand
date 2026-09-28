@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 
 from shapely.geometry import Point
+from shapely.prepared import prep
 
 from src.models.sectors import Airspace, OperationalSector
 
@@ -43,6 +44,54 @@ class TrajectoryEntry:
 
 
 # ---------------------------------------------------------------------------
+# Prepared sector (optimised for repeated containment checks)
+# ---------------------------------------------------------------------------
+
+class _PreparedVolume:
+    """A volume with a pre-computed prepared polygon for fast containment."""
+
+    __slots__ = ("bottom", "top", "prepared", "bbox")
+
+    def __init__(self, vol):
+        self.bottom: float = vol.bottom_level
+        self.top: float = vol.top_level
+        poly = vol.polygon
+        self.prepared = prep(poly)
+        self.bbox = poly.bounds  # (minx, miny, maxx, maxy)
+
+
+class _PreparedSector:
+    """An operational sector with prepared volumes and a bounding box."""
+
+    __slots__ = ("name", "volumes", "bbox")
+
+    def __init__(self, op: OperationalSector):
+        self.name = op.name
+        self.volumes = [_PreparedVolume(v) for v in op.volumes]
+        # Merge bounding boxes of all volumes
+        if self.volumes:
+            self.bbox = (
+                min(v.bbox[0] for v in self.volumes),
+                min(v.bbox[1] for v in self.volumes),
+                max(v.bbox[2] for v in self.volumes),
+                max(v.bbox[3] for v in self.volumes),
+            )
+        else:
+            self.bbox = (0, 0, 0, 0)
+
+    def contains(self, lon: float, lat: float, fl: float) -> bool:
+        """Fast check: bounding box first, then prepared polygon + FL."""
+        bx = self.bbox
+        if lon < bx[0] or lon > bx[2] or lat < bx[1] or lat > bx[3]:
+            return False
+        p = Point(lon, lat)
+        for vol in self.volumes:
+            if vol.bottom <= fl < vol.top and vol.prepared.contains(p):
+                return True
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -50,12 +99,9 @@ def _combine(d: date, t: time) -> datetime:
     return datetime.combine(d, t)
 
 
+# Keep the old _inside function for the tests (they use OperationalSector)
 def _inside(lon: float, lat: float, fl: float, sector: OperationalSector) -> bool:
-    """True when (lon, lat, fl) is inside the operational sector.
-
-    Checks each volume: the point must be horizontally inside the volume's
-    polygon AND vertically inside its [bottom_level, top_level) band.
-    """
+    """True when (lon, lat, fl) is inside the operational sector."""
     p = Point(lon, lat)
     for vol in sector.volumes:
         if vol.contains_level(fl) and vol.polygon.contains(p):
@@ -89,7 +135,7 @@ def detect_entries(
     list[TrajectoryEntry]
         One entry per (flight, sector, crossing segment).
     """
-    # Pre-build OperationalSector objects to avoid rebuilding them repeatedly
+    # Pre-build and PREPARE all sectors (prepared polygons are ~10x faster)
     if sector_names is not None:
         candidate_names = set(sector_names)
     else:
@@ -97,37 +143,42 @@ def detect_entries(
             set(airspace.elementary_sectors) | set(airspace.collapsed_sectors)
         )
 
-    op_sectors: dict[str, OperationalSector] = {}
+    prep_sectors: dict[str, _PreparedSector] = {}
     for name in candidate_names:
         op = airspace.operational_sector(name)
         if op is not None:
-            op_sectors[name] = op
+            prep_sectors[name] = _PreparedSector(op)
 
-    # Cache active sector names by minute to avoid scanning all periods repeatedly
+    # Cache active sector names by minute
     _active_cache: dict[datetime, list[str]] = {}
 
     def active_at(moment: datetime) -> list[str]:
         key = moment.replace(second=0, microsecond=0)
         if key not in _active_cache:
             names = airspace.active_sector_names(key)
-            _active_cache[key] = [n for n in names if n in op_sectors]
+            _active_cache[key] = [n for n in names if n in prep_sectors]
         return _active_cache[key]
 
     entries: list[TrajectoryEntry] = []
+    n_traj = len(trajectories)
 
-    for traj in trajectories:
+    for i, traj in enumerate(trajectories):
+        # Progress indicator every 500 trajectories
+        if i % 500 == 0:
+            print(f"  Procesando trayectoria {i}/{n_traj}...")
+
         for seg in traj.segments:
             t_begin = _combine(seg.date_begin, seg.time_begin)
             active = active_at(t_begin)
 
             for sector_name in active:
-                sector = op_sectors[sector_name]
+                sector = prep_sectors[sector_name]
 
-                inside_begin = _inside(
-                    seg.lon_begin, seg.lat_begin, seg.fl_begin, sector
+                inside_begin = sector.contains(
+                    seg.lon_begin, seg.lat_begin, seg.fl_begin
                 )
-                inside_end = _inside(
-                    seg.lon_end, seg.lat_end, seg.fl_end, sector
+                inside_end = sector.contains(
+                    seg.lon_end, seg.lat_end, seg.fl_end
                 )
 
                 # Entry: was outside at start, inside at end
