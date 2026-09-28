@@ -137,10 +137,10 @@ def airspace():
     ab_A4 = _make_airblock("A4", _rect(5, 15, 5, 15))
 
     sls = [
-        SectorListRecord("ES_1", "+", "A1", 0.0,   245.0),
-        SectorListRecord("ES_1", "+", "A2", 0.0,   245.0),
-        SectorListRecord("ES_2", "+", "A3", 245.0, 660.0),
-        SectorListRecord("ES_2", "+", "A4", 245.0, 660.0),
+        SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A1", volume_bottom_level=0.0,   volume_top_level=245.0),
+        SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A2", volume_bottom_level=0.0,   volume_top_level=245.0),
+        SectorListRecord(sector_name="ES_2", volume_sign="+", volume_name="A3", volume_bottom_level=245.0, volume_top_level=660.0),
+        SectorListRecord(sector_name="ES_2", volume_sign="+", volume_name="A4", volume_bottom_level=245.0, volume_top_level=660.0),
     ]
 
     spc_file = SpcFile(
@@ -165,8 +165,8 @@ def airspace():
     cfg_file = ConfigurationFile(
         header=_dummy_header("CFG"),
         records=[
-            ConfigurationRecord("TESTACC", "CONF_1", "ES_1"),
-            ConfigurationRecord("TESTACC", "CONF_2", "CS_1"),
+            ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_1", sector_name="ES_1"),
+            ConfigurationRecord(acc_name="TESTACC", configuration_name="CONF_2", sector_name="CS_1"),
         ],
     )
 
@@ -174,9 +174,18 @@ def airspace():
     cos_file = OpeningSchemeFile(
         header=_dummy_header("COS"),
         records=[
-            OpeningSchemeRecord(day, "TESTACC", "CONF_1", time(6,  0), time(11, 59), "P"),
-            OpeningSchemeRecord(day, "TESTACC", "CONF_2", time(12, 0), time(19, 59), "P"),
-            OpeningSchemeRecord(day, "TESTACC", "CONF_1", time(20, 0), time(23, 59), "P"),
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_1",
+                start_time=time(6,  0), end_time=time(11, 59), origin="P",
+            ),
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_2",
+                start_time=time(12, 0), end_time=time(19, 59), origin="P",
+            ),
+            OpeningSchemeRecord(
+                date=day, acc_name="TESTACC", configuration_name="CONF_1",
+                start_time=time(20, 0), end_time=time(23, 59), origin="P",
+            ),
         ],
     )
 
