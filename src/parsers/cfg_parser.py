@@ -1,7 +1,7 @@
 from datetime import date
 from pathlib import Path
 
-from src.models.airspace import ConfigurationFile, ConfigurationRecord, FileHeader
+from src.models.inputData import ConfigurationFile, ConfigurationRecord, FileHeader
 
 
 def parse_cfg(file_path: str | Path) -> ConfigurationFile:

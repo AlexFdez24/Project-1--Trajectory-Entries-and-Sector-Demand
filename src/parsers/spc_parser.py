@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from src.models.airspace import (
+from src.models.inputData import (
     FileHeader,
     SpcAirspace,
     SpcFile,

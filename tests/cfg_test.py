@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from src.models.airspace import ConfigurationFile, ConfigurationRecord, FileHeader
+from src.models.inputData import ConfigurationFile, ConfigurationRecord, FileHeader
 from src.parsers.cfg_parser import parse_cfg
 
 

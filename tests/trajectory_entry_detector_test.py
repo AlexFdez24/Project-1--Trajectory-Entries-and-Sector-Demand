@@ -14,14 +14,12 @@ Uses the same small Airspace fixture as airspace_model_test.py:
     20:00–00:00  → CONF_1 → ES_1
 """
 
-from __future__ import annotations
-
 from datetime import date, datetime, time
 from types import SimpleNamespace
 
 import pytest
 
-from src.models.airspace import (
+from src.models.inputData import (
     Airblock,
     FileHeader,
     SectorListRecord,
@@ -33,7 +31,7 @@ from src.models.airspace import (
     OpeningSchemeFile,
     OpeningSchemeRecord,
 )
-from src.models.airspace import AirspacePoint
+from src.models.inputData import AirspacePoint
 from src.services.airspace_builder import build_airspace
 from src.services.trajectory_entry_detector import TrajectoryEntry, detect_entries
 

@@ -2,11 +2,6 @@ import csv
 from src.models.capacity import Capacity
 
 def read_capacities_from_csv(file_path: str) -> tuple[list[Capacity], list[dict]]:
-    """
-    Reads a CSV file containing sector capacities.
-    Accepts integers and single-decimal floats (e.g., 43.5).
-    Rejects strings with multiple dots (giant numbers) or invalid text.
-    """
     valid_capacities = []
     invalid_records = []
     

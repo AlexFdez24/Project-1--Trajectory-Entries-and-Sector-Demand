@@ -1,24 +1,3 @@
-"""Detect trajectory entries into operational sectors.
-
-An **entry** occurs when a flight transitions from outside a sector to inside
-between the start and end of a trajectory segment.
-
-A point is considered **inside** a sector when:
-  - Its horizontal position (lon, lat in minutes of arc) is contained within
-    at least one of the sector's volume polygons, AND
-  - Its flight level is within that volume's vertical band [bottom, top).
-
-Usage
------
-    from src.services.trajectory_entry_detector import detect_entries
-
-    entries = detect_entries(trajectories, airspace)
-    for e in entries:
-        print(e.call_sign, e.sector_name, e.entry_time, e.entry_fl)
-"""
-
-from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date, datetime, time
 

@@ -2,7 +2,7 @@ import pytest
 from pathlib import Path
 
 from src.parsers.are_parser import parse_are
-from src.models.airspace import AirspacePoint
+from src.models.inputData import AirspacePoint
 
 
 ARE_CONTENT = """14 2799 925 0 0 660 0 0 0 0 0 0 0 0 LJ

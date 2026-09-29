@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from src.models.airspace import (
+from src.models.inputData import (
     Airblock,
     ConfigurationFile,
     OpeningSchemeFile,

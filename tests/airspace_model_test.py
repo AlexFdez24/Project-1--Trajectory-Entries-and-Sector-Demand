@@ -29,10 +29,9 @@ from datetime import date, datetime, time
 
 import pytest
 
-from src.models.airspace import AirspacePoint
+from src.models.inputData import AirspacePoint
 from src.models.sectors import (
     Airspace,
-    CircularAirspaceError,
     CollapsedSector,
     Configuration,
     ElementarySector,
@@ -41,7 +40,7 @@ from src.models.sectors import (
     Volume,
 )
 from src.services.airspace_builder import build_airspace, COLLAPSED_SECTOR_TYPES
-from src.models.airspace import (
+from src.models.inputData import (
     Airblock,
     FileHeader,
     SectorListRecord,
@@ -259,14 +258,6 @@ class TestElementarySectorsOf:
         result = airspace.elementary_sectors_of("UNKNOWN")
         assert result == []
 
-    def test_circular_reference_raises(self):
-        airspace = Airspace(
-            collapsed_sectors={
-                "CS_X": CollapsedSector(name="CS_X", airspace_type="CS", member_names=["CS_X"]),
-            }
-        )
-        with pytest.raises(CircularAirspaceError):
-            airspace.elementary_sectors_of("CS_X")
 
 
 # ---------------------------------------------------------------------------

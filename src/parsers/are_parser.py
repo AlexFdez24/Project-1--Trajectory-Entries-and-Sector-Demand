@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from src.models.airspace import Airblock, AirspacePoint
+from src.models.inputData import Airblock, AirspacePoint
 
 
 def parse_are(file_path: str | Path) -> list[Airblock]:

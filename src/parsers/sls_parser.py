@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from src.models.airspace import SectorListRecord
+from src.models.inputData import SectorListRecord
 
 
 def parse_sls(file_path: str | Path) -> list[SectorListRecord]:
