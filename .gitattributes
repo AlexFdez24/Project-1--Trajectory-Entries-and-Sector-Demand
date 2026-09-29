@@ -1,2 +1,5 @@
-# Auto detect text files and perform LF normalization
+# Normalize text files.
 * text=auto
+
+# Input datasets are not programming-language source files.
+data/** linguist-detectable=false
