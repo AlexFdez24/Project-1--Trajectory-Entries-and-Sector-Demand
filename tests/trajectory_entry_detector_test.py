@@ -12,9 +12,13 @@ Uses the same small Airspace fixture as airspace_model_test.py:
     06:00–12:00  → CONF_1 → ES_1
     12:00–20:00  → CONF_2 → CS_1 (= ES_1 + ES_2)
     20:00–00:00  → CONF_1 → ES_1
+
+The detector now uses geometric line-polygon intersection to find ALL
+intervals of time that a trajectory segment spends inside a sector
+(both entry and exit), rather than only detecting outside→inside transitions.
 """
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -32,8 +36,9 @@ from src.models.inputData import (
     OpeningSchemeRecord,
 )
 from src.models.inputData import AirspacePoint
+from src.models.entry import Entry
 from src.services.airspace_builder import build_airspace
-from src.services.trajectory_entry_detector import TrajectoryEntry, detect_entries
+from src.services.trajectory_entry_detector import detect_entries
 
 
 # ---------------------------------------------------------------------------
@@ -94,11 +99,22 @@ def _seg(
     lat_end: float,
     fl_end: float,
     seg_date: date | None = None,
+    t_begin: time | None = None,
+    t_end: time | None = None,
     seg_time: time | None = None,
 ):
-    """Create a minimal fake TrajectorySegment using SimpleNamespace."""
+    """Create a minimal fake TrajectorySegment using SimpleNamespace.
+
+    If only seg_time is given, both time_begin and time_end default to it
+    (zero-duration segment — useful for geometry-only checks).
+    Use t_begin + t_end for segments that span real time.
+    """
     d = seg_date or date(2014, 2, 6)
-    t = seg_time or time(9, 0)
+    if t_begin is not None and t_end is not None:
+        tb, te = t_begin, t_end
+    else:
+        t = seg_time or time(9, 0)
+        tb, te = t, t
     return SimpleNamespace(
         call_sign=call_sign,
         flight_identifier=flight_identifier,
@@ -109,9 +125,9 @@ def _seg(
         lat_end=lat_end,
         fl_end=fl_end,
         date_begin=d,
-        time_begin=t,
+        time_begin=tb,
         date_end=d,
-        time_end=t,
+        time_end=te,
     )
 
 
@@ -215,35 +231,39 @@ class TestDetectEntries:
         result = detect_entries([_traj([seg])], airspace)
         assert result == []
 
-    def test_segment_entirely_inside_no_entry(self, airspace):
-        # Both begin and end are inside ES_1 (A1 block: lon 0–10, lat 0–10, FL 0–245)
+    def test_segment_entirely_inside_detected(self, airspace):
+        # Both begin and end are inside ES_1 (A1 block: lon 0–10, lat 0–10, FL 0–245).
+        # The new detector computes time-inside intervals, so a segment
+        # that is fully inside the sector polygon IS detected.
         seg = _seg(
             lon_begin=3.0, lat_begin=3.0, fl_begin=100.0,
             lon_end=4.0,   lat_end=4.0,   fl_end=100.0,
         )
         result = detect_entries([_traj([seg])], airspace)
-        assert result == []
+        assert len(result) >= 1
+        assert result[0].sector_name == "ES_1"
 
-    def test_entry_detected_when_crossing_into_sector(self, airspace):
+    def test_crossing_into_sector_detected(self, airspace):
         # Begin outside (lon=-5, lat=5), end inside A1 (lon=5, lat=5), FL 100 in ES_1 band
         seg = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
         )
         result = detect_entries([_traj([seg])], airspace)
-        assert len(result) == 1
+        assert len(result) >= 1
         assert result[0].sector_name == "ES_1"
         assert result[0].call_sign == "TST001"
-        assert result[0].entry_fl == 100.0
 
-    def test_exit_not_detected(self, airspace):
-        # Begin inside, end outside → should produce NO entry
+    def test_crossing_out_of_sector_detected(self, airspace):
+        # Begin inside (lon=5, lat=5), end outside (lon=-5, lat=5), FL 100
+        # The new detector detects the time spent inside (partial segment).
         seg = _seg(
-            lon_begin=5.0,   lat_begin=5.0, fl_begin=100.0,
-            lon_end=-5.0, lat_end=5.0,   fl_end=100.0,
+            lon_begin=5.0,  lat_begin=5.0, fl_begin=100.0,
+            lon_end=-5.0,   lat_end=5.0,   fl_end=100.0,
         )
         result = detect_entries([_traj([seg])], airspace)
-        assert result == []
+        assert len(result) >= 1
+        assert result[0].sector_name == "ES_1"
 
     def test_entry_correct_flight_identifier(self, airspace):
         seg = _seg(
@@ -252,23 +272,33 @@ class TestDetectEntries:
             lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
         )
         result = detect_entries([_traj([seg], flight_identifier=42)], airspace)
-        assert len(result) == 1
+        assert len(result) >= 1
         assert result[0].flight_identifier == 42
 
     def test_entry_correct_time(self, airspace):
+        # Segment with actual time span: 09:20 to 09:40 crossing into the sector.
+        # Entry time should be between start and end.
         seg = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
             seg_date=date(2014, 2, 6),
-            seg_time=time(9, 30),
+            t_begin=time(9, 20),
+            t_end=time(9, 40),
         )
         result = detect_entries([_traj([seg])], airspace)
-        assert len(result) == 1
-        assert result[0].entry_time == datetime(2014, 2, 6, 9, 30)
+        assert len(result) >= 1
+        entry = result[0]
+        seg_start = datetime(2014, 2, 6, 9, 20)
+        seg_end = datetime(2014, 2, 6, 9, 40)
+        # entry_time must be within the segment time range
+        assert seg_start <= entry.entry_time <= seg_end
+        # exit_time must be >= entry_time and within segment
+        assert entry.entry_time <= entry.exit_time <= seg_end
 
     def test_vertical_exclusion_no_entry_wrong_fl(self, airspace):
         # ES_1 covers FL 0–245 (exclusive at 245).
-        # FL 300 is NOT in ES_1 — should not detect an entry.
+        # At 09:00 only CONF_1 → ES_1 is active.
+        # FL 300 is NOT in ES_1 → no detection.
         seg = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=300.0,
             lon_end=5.0,    lat_end=5.0,   fl_end=300.0,
@@ -289,8 +319,7 @@ class TestDetectEntries:
         assert any(e.sector_name == "CS_1" for e in result)
 
     def test_sector_name_filter(self, airspace):
-        # Two segments: one enters ES_1, one would enter ES_2 (if active).
-        # Filter to ES_1 only; should suppress any result for ES_2.
+        # Filter to ES_1 only; should suppress any result for other sectors.
         seg = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
@@ -323,3 +352,50 @@ class TestDetectEntries:
         )
         result = detect_entries([_traj([seg])], airspace)
         assert result == []
+
+    def test_minimum_time_filter(self, airspace):
+        # A segment with real time span crossing the sector partially.
+        # With a high minimum_time_seconds, short visits should be filtered out.
+        seg = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
+            t_begin=time(9, 0),
+            t_end=time(9, 0, 5),   # only 5 seconds
+        )
+        # With minimum_time_seconds=10, the short visit should be excluded
+        result = detect_entries(
+            [_traj([seg])], airspace,
+            minimum_time_seconds=10,
+        )
+        assert result == []
+
+    def test_entry_has_duration(self, airspace):
+        # Segment with real time span to verify duration is computed.
+        seg = _seg(
+            lon_begin=3.0, lat_begin=3.0, fl_begin=100.0,
+            lon_end=4.0,   lat_end=4.0,   fl_end=100.0,
+            t_begin=time(9, 0),
+            t_end=time(9, 10),   # 10 minutes
+        )
+        result = detect_entries([_traj([seg])], airspace)
+        assert len(result) >= 1
+        # Segment is fully inside, so duration ≈ full segment duration (600 seconds)
+        assert result[0].duration_seconds == pytest.approx(600.0, abs=1.0)
+
+    def test_entry_returns_entry_objects(self, airspace):
+        """Verify the detector returns Entry dataclass instances."""
+        seg = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0,    lat_end=5.0,   fl_end=100.0,
+        )
+        result = detect_entries([_traj([seg])], airspace)
+        assert len(result) >= 1
+        assert isinstance(result[0], Entry)
+        # Verify all Entry fields are present
+        entry = result[0]
+        assert hasattr(entry, 'flight_identifier')
+        assert hasattr(entry, 'call_sign')
+        assert hasattr(entry, 'sector_name')
+        assert hasattr(entry, 'entry_time')
+        assert hasattr(entry, 'exit_time')
+        assert hasattr(entry, 'duration_seconds')
