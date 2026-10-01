@@ -234,3 +234,99 @@ class Airspace:
 
     def active_sector_names(self, moment: datetime, acc_name: str | None = None) -> list[str]:
         return [sector.name for sector in self.active_sectors(moment, acc_name)]
+
+        def active_sector_names(
+        self,
+        moment: datetime,
+        acc_name: str | None = None,
+        ) -> list[str]:
+            return [
+                sector.name
+                for sector in self.active_sectors(moment, acc_name)
+            ]
+
+    def active_intervals_for_sector(
+        self,
+        sector_name: str,
+        acc_name: str | None = None,
+    ) -> list[tuple[datetime, datetime]]:
+        intervals = []
+
+        for period in self.opening_periods:
+            if acc_name is not None and period.acc_name != acc_name:
+                continue
+
+            config = self.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+
+            if config is None:
+                continue
+
+            if sector_name not in config.sector_names:
+                continue
+
+            intervals.append(
+                (period.start, period.end)
+            )
+
+        intervals.sort(
+            key=lambda interval: interval[0]
+        )
+
+        if not intervals:
+            return []
+
+        merged = [intervals[0]]
+
+        for start, end in intervals[1:]:
+            previous_start, previous_end = merged[-1]
+
+            if start <= previous_end:
+                merged[-1] = (
+                    previous_start,
+                    max(previous_end, end),
+                )
+            else:
+                merged.append(
+                    (start, end)
+                )
+
+        return merged
+
+    def active_sector_names_between(
+        self,
+        start: datetime,
+        end: datetime,
+        acc_name: str | None = None,
+    ) -> list[str]:
+        if end < start:
+            start, end = end, start
+
+        if start == end:
+            return self.active_sector_names(
+                start,
+                acc_name,
+            )
+
+        names = set()
+
+        for period in self.opening_periods:
+            if acc_name is not None and period.acc_name != acc_name:
+                continue
+
+            if period.end <= start or period.start >= end:
+                continue
+
+            config = self.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+
+            if config is None:
+                continue
+
+            names.update(
+                config.sector_names
+            )
+
+        return sorted(names)

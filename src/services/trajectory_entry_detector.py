@@ -74,7 +74,9 @@ def _line_parts(geometry) -> list[LineString]:
         parts = []
 
         for geometry_part in geometry.geoms:
-            parts.extend(_line_parts(geometry_part))
+            parts.extend(
+                _line_parts(geometry_part)
+            )
 
         return parts
 
@@ -102,7 +104,9 @@ def _horizontal_intervals(
     if not volume.prepared.intersects(line):
         return []
 
-    intersection = line.intersection(volume.volume.polygon)
+    intersection = line.intersection(
+        volume.volume.polygon
+    )
 
     intervals = []
 
@@ -122,10 +126,14 @@ def _horizontal_intervals(
             normalized=True,
         )
 
-        start, end = sorted((u_start, u_end))
+        start, end = sorted(
+            (u_start, u_end)
+        )
 
         if end > start:
-            intervals.append((start, end))
+            intervals.append(
+                (start, end)
+            )
 
     return _merge_intervals(intervals)
 
@@ -136,7 +144,9 @@ def _vertical_intervals(
     bottom_fl: float,
     top_fl: float,
 ) -> list[Interval]:
-    bottom, top = sorted((bottom_fl, top_fl))
+    bottom, top = sorted(
+        (bottom_fl, top_fl)
+    )
 
     delta_fl = end_fl - start_fl
 
@@ -146,11 +156,23 @@ def _vertical_intervals(
 
         return []
 
-    u1 = (bottom - start_fl) / delta_fl
-    u2 = (top - start_fl) / delta_fl
+    u1 = (
+        bottom - start_fl
+    ) / delta_fl
 
-    start = max(0.0, min(u1, u2))
-    end = min(1.0, max(u1, u2))
+    u2 = (
+        top - start_fl
+    ) / delta_fl
+
+    start = max(
+        0.0,
+        min(u1, u2),
+    )
+
+    end = min(
+        1.0,
+        max(u1, u2),
+    )
 
     if end <= start:
         return []
@@ -177,7 +199,9 @@ def _combine_intervals(
             )
 
             if end > start:
-                intervals.append((start, end))
+                intervals.append(
+                    (start, end)
+                )
 
     return _merge_intervals(intervals)
 
@@ -188,8 +212,14 @@ def _segment_sector_intervals(
 ) -> list[Interval]:
     line = LineString(
         [
-            (segment.lon_begin, segment.lat_begin),
-            (segment.lon_end, segment.lat_end),
+            (
+                segment.lon_begin,
+                segment.lat_begin,
+            ),
+            (
+                segment.lon_end,
+                segment.lat_end,
+            ),
         ]
     )
 
@@ -238,7 +268,9 @@ def _segment_time(
         segment.time_end,
     )
 
-    return start + (end - start) * u
+    return start + (
+        end - start
+    ) * u
 
 
 def _merge_entries(
@@ -258,7 +290,6 @@ def _merge_entries(
     )
 
     merged = []
-
     current = entries[0]
 
     for entry in entries[1:]:
@@ -293,7 +324,9 @@ def _merge_entries(
                 )
 
                 current = Entry(
-                    flight_identifier=current.flight_identifier,
+                    flight_identifier=(
+                        current.flight_identifier
+                    ),
                     call_sign=current.call_sign,
                     sector_name=current.sector_name,
                     entry_time=current.entry_time,
@@ -314,6 +347,34 @@ def _merge_entries(
     return merged
 
 
+def _close_pending_entry(
+    entries: list[Entry],
+    pending: dict,
+    sector_name: str,
+    exit_time: datetime,
+):
+    entry_time = pending["entry_time"]
+
+    if exit_time <= entry_time:
+        return
+
+    entries.append(
+        Entry(
+            flight_identifier=(
+                pending["flight_identifier"]
+            ),
+            call_sign=pending["call_sign"],
+            sector_name=sector_name,
+            entry_time=entry_time,
+            exit_time=exit_time,
+            duration_seconds=(
+                exit_time
+                - entry_time
+            ).total_seconds(),
+        )
+    )
+
+
 def detect_entries(
     trajectories,
     airspace: Airspace,
@@ -328,37 +389,59 @@ def detect_entries(
             | set(airspace.collapsed_sectors)
         )
     else:
-        candidate_names = set(sector_names)
+        candidate_names = set(
+            sector_names
+        )
 
     prepared_sectors = {}
 
     for name in candidate_names:
-        sector = airspace.operational_sector(name)
+        sector = airspace.operational_sector(
+            name
+        )
 
         if sector is not None:
-            prepared_sectors[name] = _PreparedSector(
-                sector
+            prepared_sectors[name] = (
+                _PreparedSector(sector)
             )
 
-    active_cache: dict[datetime, list[str]] = {}
+    active_intervals = {
+        name: airspace.active_intervals_for_sector(
+            name
+        )
+        for name in prepared_sectors
+    }
 
-    def active_at(moment: datetime) -> list[str]:
-        key = moment.replace(microsecond=0)
+    def is_active(
+        sector_name: str,
+        moment: datetime,
+    ) -> bool:
+        for start, end in active_intervals.get(
+            sector_name,
+            [],
+        ):
+            if start <= moment < end:
+                return True
 
-        if key not in active_cache:
-            active_cache[key] = [
-                name
-                for name in airspace.active_sector_names(key)
-                if name in prepared_sectors
-            ]
+        return False
 
-        return active_cache[key]
+    OUTSIDE = 0
+    IGNORED = 1
+    TRACKED = 2
 
-    entries = []
+    tolerance = 1e-9
+
+    entries: list[Entry] = []
 
     for trajectory in trajectories:
-        for segment in trajectory.segments:
+        states: dict[str, int] = {}
 
+        pending_entries: dict[
+            str,
+            dict
+        ] = {}
+
+        for segment in trajectory.segments:
             segment_start = datetime.combine(
                 segment.date_begin,
                 segment.time_begin,
@@ -369,51 +452,276 @@ def detect_entries(
                 segment.time_end,
             )
 
-            segment_middle = (
-                segment_start
-                + (segment_end - segment_start) / 2
+            sectors_to_check = set(
+                airspace.active_sector_names_between(
+                    segment_start,
+                    segment_end,
+                )
             )
 
-            active_names = (
-                set(active_at(segment_start))
-                | set(active_at(segment_middle))
-                | set(active_at(segment_end))
-            )
+            sectors_to_check = {
+                name
+                for name in sectors_to_check
+                if name in prepared_sectors
+            }
 
-            for sector_name in active_names:
-                sector = prepared_sectors[sector_name]
+            # Keep checking sectors where this aircraft
+            # is already being tracked or ignored.
+            for name, state in states.items():
+                if state != OUTSIDE:
+                    sectors_to_check.add(
+                        name
+                    )
 
-                intervals = _segment_sector_intervals(
-                    segment,
-                    sector,
+            for sector_name in sectors_to_check:
+                sector = prepared_sectors.get(
+                    sector_name
                 )
 
+                if sector is None:
+                    continue
+
+                intervals = (
+                    _segment_sector_intervals(
+                        segment,
+                        sector,
+                    )
+                )
+
+                state = states.get(
+                    sector_name,
+                    OUTSIDE,
+                )
+
+                # Aircraft is outside this sector
+                # during the whole segment.
+                if not intervals:
+                    if state == TRACKED:
+                        pending = (
+                            pending_entries.pop(
+                                sector_name,
+                                None,
+                            )
+                        )
+
+                        if pending is not None:
+                            _close_pending_entry(
+                                entries,
+                                pending,
+                                sector_name,
+                                pending[
+                                    "last_inside_time"
+                                ],
+                            )
+
+                    states[
+                        sector_name
+                    ] = OUTSIDE
+
+                    continue
+
                 for u_entry, u_exit in intervals:
-                    entry_time = _segment_time(
-                        segment,
-                        u_entry,
-                    )
-
-                    exit_time = _segment_time(
-                        segment,
-                        u_exit,
-                    )
-
-                    if sector_name not in active_at(entry_time):
-                        continue
-
-                    entries.append(
-                        Entry(
-                            flight_identifier=segment.flight_identifier,
-                            call_sign=segment.call_sign,
-                            sector_name=sector_name,
-                            entry_time=entry_time,
-                            exit_time=exit_time,
-                            duration_seconds=(
-                                exit_time - entry_time
-                            ).total_seconds(),
+                    interval_entry = (
+                        _segment_time(
+                            segment,
+                            u_entry,
                         )
                     )
+
+                    interval_exit = (
+                        _segment_time(
+                            segment,
+                            u_exit,
+                        )
+                    )
+
+                    starts_inside = (
+                        u_entry <= tolerance
+                    )
+
+                    exits_here = (
+                        u_exit
+                        < 1.0 - tolerance
+                    )
+
+                    # ---------------------------------
+                    # TRACKED
+                    # ---------------------------------
+                    #
+                    # The aircraft previously made a
+                    # valid Entry into this sector.
+                    # Keep following it until it exits.
+                    # ---------------------------------
+
+                    if state == TRACKED:
+                        if starts_inside:
+                            pending = (
+                                pending_entries[
+                                    sector_name
+                                ]
+                            )
+
+                            pending[
+                                "last_inside_time"
+                            ] = interval_exit
+
+                            if exits_here:
+                                pending = (
+                                    pending_entries.pop(
+                                        sector_name
+                                    )
+                                )
+
+                                _close_pending_entry(
+                                    entries,
+                                    pending,
+                                    sector_name,
+                                    interval_exit,
+                                )
+
+                                state = OUTSIDE
+
+                            else:
+                                state = TRACKED
+
+                            continue
+
+                        pending = (
+                            pending_entries.pop(
+                                sector_name,
+                                None,
+                            )
+                        )
+
+                        if pending is not None:
+                            _close_pending_entry(
+                                entries,
+                                pending,
+                                sector_name,
+                                pending[
+                                    "last_inside_time"
+                                ],
+                            )
+
+                        state = OUTSIDE
+
+                    # ---------------------------------
+                    # IGNORED
+                    # ---------------------------------
+                    #
+                    # The aircraft was already inside
+                    # when the sector became active.
+                    #
+                    # It must not generate Entry or Exit.
+                    # Wait until it physically leaves.
+                    # ---------------------------------
+
+                    if state == IGNORED:
+                        if starts_inside:
+                            if exits_here:
+                                state = OUTSIDE
+                            else:
+                                state = IGNORED
+
+                            continue
+
+                        state = OUTSIDE
+
+                    # ---------------------------------
+                    # OUTSIDE
+                    # ---------------------------------
+
+                    # If u_entry == 0, the aircraft was
+                    # already inside at the beginning of
+                    # the segment.
+                    #
+                    # Therefore it is NOT a new Entry.
+                    if starts_inside:
+                        state = IGNORED
+
+                        if exits_here:
+                            state = OUTSIDE
+
+                        continue
+
+                    # Real outside -> inside crossing.
+                    #
+                    # It is only a valid Entry if the
+                    # sector was already active when the
+                    # aircraft crossed the boundary.
+                    if not is_active(
+                        sector_name,
+                        interval_entry,
+                    ):
+                        if exits_here:
+                            state = OUTSIDE
+                        else:
+                            state = IGNORED
+
+                        continue
+
+                    # ---------------------------------
+                    # VALID ENTRY
+                    # ---------------------------------
+
+                    if exits_here:
+                        # Entry and Exit occur in the
+                        # same trajectory segment.
+                        entries.append(
+                            Entry(
+                                flight_identifier=(
+                                    segment.flight_identifier
+                                ),
+                                call_sign=(
+                                    segment.call_sign
+                                ),
+                                sector_name=(
+                                    sector_name
+                                ),
+                                entry_time=(
+                                    interval_entry
+                                ),
+                                exit_time=(
+                                    interval_exit
+                                ),
+                                duration_seconds=(
+                                    interval_exit
+                                    - interval_entry
+                                ).total_seconds(),
+                            )
+                        )
+
+                        state = OUTSIDE
+
+                    else:
+                        # Valid Entry, but the aircraft
+                        # is still inside at the end of
+                        # this segment.
+                        #
+                        # Save it and continue following
+                        # it through the next segments.
+                        pending_entries[
+                            sector_name
+                        ] = {
+                            "flight_identifier": (
+                                segment.flight_identifier
+                            ),
+                            "call_sign": (
+                                segment.call_sign
+                            ),
+                            "entry_time": (
+                                interval_entry
+                            ),
+                            "last_inside_time": (
+                                interval_exit
+                            ),
+                        }
+
+                        state = TRACKED
+
+                states[
+                    sector_name
+                ] = state
 
     entries = _merge_entries(
         entries,
@@ -423,5 +731,6 @@ def detect_entries(
     return [
         entry
         for entry in entries
-        if entry.duration_seconds >= minimum_time_seconds
+        if entry.duration_seconds
+        >= minimum_time_seconds
     ]
