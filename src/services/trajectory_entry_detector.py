@@ -1,11 +1,8 @@
+from bisect import bisect_right
+from collections import defaultdict
 from datetime import datetime
 
-from shapely.geometry import (
-    GeometryCollection,
-    LineString,
-    MultiLineString,
-    Point,
-)
+from shapely.geometry import GeometryCollection, LineString, MultiLineString
 from shapely.prepared import prep
 
 from src.models.entry import Entry
@@ -30,10 +27,149 @@ class _PreparedVolume:
 class _PreparedSector:
     def __init__(self, sector: OperationalSector):
         self.name = sector.name
-        self.volumes = [
-            _PreparedVolume(volume)
-            for volume in sector.volumes
-        ]
+        self.volumes = [_PreparedVolume(volume) for volume in sector.volumes]
+
+        if self.volumes:
+            self.bottom = min(volume.bottom for volume in self.volumes)
+            self.top = max(volume.top for volume in self.volumes)
+            self.bbox = (
+                min(volume.bbox[0] for volume in self.volumes),
+                min(volume.bbox[1] for volume in self.volumes),
+                max(volume.bbox[2] for volume in self.volumes),
+                max(volume.bbox[3] for volume in self.volumes),
+            )
+        else:
+            self.bottom = 0.0
+            self.top = 0.0
+            self.bbox = (0.0, 0.0, 0.0, 0.0)
+
+
+class _ActiveSectorSchedule:
+    """Precomputed COS/CFG lookup used by the trajectory detector."""
+
+    def __init__(self, airspace: Airspace, sector_names: set[str]):
+        raw_intervals: dict[str, list[tuple[datetime, datetime]]] = {
+            name: [] for name in sector_names
+        }
+
+        # One pass over COS instead of scanning all opening periods for every
+        # sector and again for every SO6 segment.
+        for period in airspace.opening_periods:
+            config = airspace.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+            if config is None:
+                continue
+
+            start = period.start
+            end = period.end
+
+            for name in config.sector_names:
+                if name in raw_intervals:
+                    raw_intervals[name].append((start, end))
+
+        self.intervals: dict[str, list[tuple[datetime, datetime]]] = {}
+        self.interval_starts: dict[str, list[datetime]] = {}
+
+        for name, intervals in raw_intervals.items():
+            merged = self._merge_datetime_intervals(intervals)
+            self.intervals[name] = merged
+            self.interval_starts[name] = [start for start, _ in merged]
+
+        self.slice_starts: list[datetime] = []
+        self.slice_ends: list[datetime] = []
+        self.slice_sectors: list[frozenset[str]] = []
+        self._build_timeline()
+
+    @staticmethod
+    def _merge_datetime_intervals(
+        intervals: list[tuple[datetime, datetime]],
+    ) -> list[tuple[datetime, datetime]]:
+        if not intervals:
+            return []
+
+        intervals.sort(key=lambda item: item[0])
+        merged = [intervals[0]]
+
+        for start, end in intervals[1:]:
+            previous_start, previous_end = merged[-1]
+            if start <= previous_end:
+                merged[-1] = (previous_start, max(previous_end, end))
+            else:
+                merged.append((start, end))
+
+        return merged
+
+    def _build_timeline(self) -> None:
+        events: dict[datetime, list[set[str]]] = defaultdict(
+            lambda: [set(), set()]
+        )
+
+        for name, intervals in self.intervals.items():
+            for start, end in intervals:
+                events[start][1].add(name)  # sectors starting at this instant
+                events[end][0].add(name)    # sectors ending at this instant
+
+        times = sorted(events)
+        if len(times) < 2:
+            return
+
+        active: set[str] = set()
+
+        for index, moment in enumerate(times[:-1]):
+            ending, starting = events[moment]
+            active.difference_update(ending)
+            active.update(starting)
+
+            next_moment = times[index + 1]
+            if active and next_moment > moment:
+                self.slice_starts.append(moment)
+                self.slice_ends.append(next_moment)
+                self.slice_sectors.append(frozenset(active))
+
+    def active_between(self, start: datetime, end: datetime) -> set[str]:
+        if end < start:
+            start, end = end, start
+
+        if start == end:
+            if not self.slice_starts:
+                return set()
+
+            index = bisect_right(self.slice_starts, start) - 1
+            if (
+                index >= 0
+                and start < self.slice_ends[index]
+            ):
+                return set(self.slice_sectors[index])
+            return set()
+
+        if not self.slice_ends:
+            return set()
+
+        index = bisect_right(self.slice_ends, start)
+        result: set[str] = set()
+
+        while (
+            index < len(self.slice_starts)
+            and self.slice_starts[index] < end
+        ):
+            result.update(self.slice_sectors[index])
+            index += 1
+
+        return result
+
+    def is_active(self, sector_name: str, moment: datetime) -> bool:
+        intervals = self.intervals.get(sector_name, [])
+        if not intervals:
+            return False
+
+        starts = self.interval_starts[sector_name]
+        index = bisect_right(starts, moment) - 1
+        if index < 0:
+            return False
+
+        start, end = intervals[index]
+        return start <= moment < end
 
 
 def _merge_intervals(
@@ -50,10 +186,7 @@ def _merge_intervals(
         previous_start, previous_end = merged[-1]
 
         if start <= previous_end + tolerance:
-            merged[-1] = (
-                previous_start,
-                max(previous_end, end),
-            )
+            merged[-1] = (previous_start, max(previous_end, end))
         else:
             merged.append((start, end))
 
@@ -72,68 +205,65 @@ def _line_parts(geometry) -> list[LineString]:
 
     if isinstance(geometry, GeometryCollection):
         parts = []
-
         for geometry_part in geometry.geoms:
-            parts.extend(
-                _line_parts(geometry_part)
-            )
-
+            parts.extend(_line_parts(geometry_part))
         return parts
 
     return []
 
 
+def _bboxes_overlap(
+    first: tuple[float, float, float, float],
+    second: tuple[float, float, float, float],
+) -> bool:
+    return not (
+        first[2] < second[0]
+        or first[0] > second[2]
+        or first[3] < second[1]
+        or first[1] > second[3]
+    )
+
+
 def _horizontal_intervals(
     line: LineString,
+    line_bbox: tuple[float, float, float, float],
+    x0: float,
+    y0: float,
+    dx: float,
+    dy: float,
+    length_squared: float,
     volume: _PreparedVolume,
 ) -> list[Interval]:
-    if line.length == 0:
-        return []
-
-    line_min_x, line_min_y, line_max_x, line_max_y = line.bounds
-    min_x, min_y, max_x, max_y = volume.bbox
-
-    if (
-        line_max_x < min_x
-        or line_min_x > max_x
-        or line_max_y < min_y
-        or line_min_y > max_y
-    ):
+    if not _bboxes_overlap(line_bbox, volume.bbox):
         return []
 
     if not volume.prepared.intersects(line):
         return []
 
-    intersection = line.intersection(
-        volume.volume.polygon
-    )
-
+    intersection = line.intersection(volume.volume.polygon)
     intervals = []
 
     for part in _line_parts(intersection):
         coordinates = list(part.coords)
-
         if len(coordinates) < 2:
             continue
 
-        u_start = line.project(
-            Point(coordinates[0]),
-            normalized=True,
-        )
+        first_x, first_y = coordinates[0][:2]
+        last_x, last_y = coordinates[-1][:2]
 
-        u_end = line.project(
-            Point(coordinates[-1]),
-            normalized=True,
-        )
+        u_start = (
+            (first_x - x0) * dx + (first_y - y0) * dy
+        ) / length_squared
+        u_end = (
+            (last_x - x0) * dx + (last_y - y0) * dy
+        ) / length_squared
 
-        start, end = sorted(
-            (u_start, u_end)
-        )
+        start, end = sorted((u_start, u_end))
+        start = max(0.0, min(1.0, start))
+        end = max(0.0, min(1.0, end))
 
         if end > start:
-            intervals.append(
-                (start, end)
-            )
+            intervals.append((start, end))
 
     return _merge_intervals(intervals)
 
@@ -144,35 +274,19 @@ def _vertical_intervals(
     bottom_fl: float,
     top_fl: float,
 ) -> list[Interval]:
-    bottom, top = sorted(
-        (bottom_fl, top_fl)
-    )
-
+    bottom, top = sorted((bottom_fl, top_fl))
     delta_fl = end_fl - start_fl
 
     if delta_fl == 0:
         if bottom <= start_fl <= top:
             return [(0.0, 1.0)]
-
         return []
 
-    u1 = (
-        bottom - start_fl
-    ) / delta_fl
+    u1 = (bottom - start_fl) / delta_fl
+    u2 = (top - start_fl) / delta_fl
 
-    u2 = (
-        top - start_fl
-    ) / delta_fl
-
-    start = max(
-        0.0,
-        min(u1, u2),
-    )
-
-    end = min(
-        1.0,
-        max(u1, u2),
-    )
+    start = max(0.0, min(u1, u2))
+    end = min(1.0, max(u1, u2))
 
     if end <= start:
         return []
@@ -188,20 +302,11 @@ def _combine_intervals(
 
     for horizontal_start, horizontal_end in horizontal:
         for vertical_start, vertical_end in vertical:
-            start = max(
-                horizontal_start,
-                vertical_start,
-            )
-
-            end = min(
-                horizontal_end,
-                vertical_end,
-            )
+            start = max(horizontal_start, vertical_start)
+            end = min(horizontal_end, vertical_end)
 
             if end > start:
-                intervals.append(
-                    (start, end)
-                )
+                intervals.append((start, end))
 
     return _merge_intervals(intervals)
 
@@ -209,28 +314,41 @@ def _combine_intervals(
 def _segment_sector_intervals(
     segment: TrajectorySegment,
     sector: _PreparedSector,
+    line: LineString,
+    line_bbox: tuple[float, float, float, float],
+    x0: float,
+    y0: float,
+    dx: float,
+    dy: float,
+    length_squared: float,
 ) -> list[Interval]:
-    line = LineString(
-        [
-            (
-                segment.lon_begin,
-                segment.lat_begin,
-            ),
-            (
-                segment.lon_end,
-                segment.lat_end,
-            ),
-        ]
-    )
+    if length_squared == 0:
+        return []
+
+    if not _bboxes_overlap(line_bbox, sector.bbox):
+        return []
+
+    lower_fl = min(segment.fl_begin, segment.fl_end)
+    upper_fl = max(segment.fl_begin, segment.fl_end)
+    if upper_fl < sector.bottom or lower_fl > sector.top:
+        return []
 
     intervals = []
 
     for volume in sector.volumes:
+        if upper_fl < volume.bottom or lower_fl > volume.top:
+            continue
+
         horizontal = _horizontal_intervals(
             line,
+            line_bbox,
+            x0,
+            y0,
+            dx,
+            dy,
+            length_squared,
             volume,
         )
-
         if not horizontal:
             continue
 
@@ -240,37 +358,18 @@ def _segment_sector_intervals(
             volume.bottom,
             volume.top,
         )
-
         if not vertical:
             continue
 
-        intervals.extend(
-            _combine_intervals(
-                horizontal,
-                vertical,
-            )
-        )
+        intervals.extend(_combine_intervals(horizontal, vertical))
 
     return _merge_intervals(intervals)
 
 
-def _segment_time(
-    segment: TrajectorySegment,
-    u: float,
-) -> datetime:
-    start = datetime.combine(
-        segment.date_begin,
-        segment.time_begin,
-    )
-
-    end = datetime.combine(
-        segment.date_end,
-        segment.time_end,
-    )
-
-    return start + (
-        end - start
-    ) * u
+def _segment_time(segment: TrajectorySegment, u: float) -> datetime:
+    start = datetime.combine(segment.date_begin, segment.time_begin)
+    end = datetime.combine(segment.date_end, segment.time_end)
+    return start + (end - start) * u
 
 
 def _merge_entries(
@@ -293,57 +392,32 @@ def _merge_entries(
     current = entries[0]
 
     for entry in entries[1:]:
-        same_flight = (
-            entry.flight_identifier
-            == current.flight_identifier
-        )
-
-        same_sector = (
-            entry.sector_name
-            == current.sector_name
-        )
+        same_flight = entry.flight_identifier == current.flight_identifier
+        same_sector = entry.sector_name == current.sector_name
 
         if same_flight and same_sector:
-            gap = (
-                entry.entry_time
-                - current.exit_time
-            ).total_seconds()
-
+            gap = (entry.entry_time - current.exit_time).total_seconds()
             same_visit = (
                 gap <= 1e-6
-                or (
-                    reentry_time_seconds > 0
-                    and gap < reentry_time_seconds
-                )
+                or (reentry_time_seconds > 0 and gap < reentry_time_seconds)
             )
 
             if same_visit:
-                exit_time = max(
-                    current.exit_time,
-                    entry.exit_time,
-                )
-
+                exit_time = max(current.exit_time, entry.exit_time)
                 current = Entry(
-                    flight_identifier=(
-                        current.flight_identifier
-                    ),
+                    flight_identifier=current.flight_identifier,
                     call_sign=current.call_sign,
                     sector_name=current.sector_name,
                     entry_time=current.entry_time,
                     exit_time=exit_time,
-                    duration_seconds=(
-                        exit_time
-                        - current.entry_time
-                    ).total_seconds(),
+                    duration_seconds=(exit_time - current.entry_time).total_seconds(),
                 )
-
                 continue
 
         merged.append(current)
         current = entry
 
     merged.append(current)
-
     return merged
 
 
@@ -354,23 +428,17 @@ def _close_pending_entry(
     exit_time: datetime,
 ):
     entry_time = pending["entry_time"]
-
     if exit_time <= entry_time:
         return
 
     entries.append(
         Entry(
-            flight_identifier=(
-                pending["flight_identifier"]
-            ),
+            flight_identifier=pending["flight_identifier"],
             call_sign=pending["call_sign"],
             sector_name=sector_name,
             entry_time=entry_time,
             exit_time=exit_time,
-            duration_seconds=(
-                exit_time
-                - entry_time
-            ).total_seconds(),
+            duration_seconds=(exit_time - entry_time).total_seconds(),
         )
     )
 
@@ -382,355 +450,178 @@ def detect_entries(
     minimum_time_seconds: float = 0,
     reentry_time_seconds: float = 0,
 ) -> list[Entry]:
-
+    # The original implementation prepared every elementary/collapsed sector,
+    # although only sectors referenced by CFG can ever become active.
     if sector_names is None:
-        candidate_names = (
-            set(airspace.elementary_sectors)
-            | set(airspace.collapsed_sectors)
-        )
+        candidate_names = {
+            name
+            for configuration in airspace.configurations.values()
+            for name in configuration.sector_names
+        }
     else:
-        candidate_names = set(
-            sector_names
-        )
+        candidate_names = set(sector_names)
 
-    prepared_sectors = {}
-
+    prepared_sectors: dict[str, _PreparedSector] = {}
     for name in candidate_names:
-        sector = airspace.operational_sector(
-            name
-        )
-
+        sector = airspace.operational_sector(name)
         if sector is not None:
-            prepared_sectors[name] = (
-                _PreparedSector(sector)
-            )
+            prepared_sectors[name] = _PreparedSector(sector)
 
-    active_intervals = {
-        name: airspace.active_intervals_for_sector(
-            name
-        )
-        for name in prepared_sectors
-    }
-
-    def is_active(
-        sector_name: str,
-        moment: datetime,
-    ) -> bool:
-        for start, end in active_intervals.get(
-            sector_name,
-            [],
-        ):
-            if start <= moment < end:
-                return True
-
-        return False
+    schedule = _ActiveSectorSchedule(airspace, set(prepared_sectors))
 
     OUTSIDE = 0
     IGNORED = 1
     TRACKED = 2
-
     tolerance = 1e-9
 
     entries: list[Entry] = []
 
     for trajectory in trajectories:
         states: dict[str, int] = {}
-
-        pending_entries: dict[
-            str,
-            dict
-        ] = {}
+        pending_entries: dict[str, dict] = {}
 
         for segment in trajectory.segments:
-            segment_start = datetime.combine(
-                segment.date_begin,
-                segment.time_begin,
-            )
+            segment_start = datetime.combine(segment.date_begin, segment.time_begin)
+            segment_end = datetime.combine(segment.date_end, segment.time_end)
 
-            segment_end = datetime.combine(
-                segment.date_end,
-                segment.time_end,
-            )
+            sectors_to_check = schedule.active_between(segment_start, segment_end)
 
-            sectors_to_check = set(
-                airspace.active_sector_names_between(
-                    segment_start,
-                    segment_end,
-                )
-            )
-
-            sectors_to_check = {
-                name
-                for name in sectors_to_check
-                if name in prepared_sectors
-            }
-
-            # Keep checking sectors where this aircraft
-            # is already being tracked or ignored.
+            # A tracked/ignored sector must continue to be checked even after
+            # it has been deactivated, until the aircraft physically leaves it.
             for name, state in states.items():
                 if state != OUTSIDE:
-                    sectors_to_check.add(
-                        name
-                    )
+                    sectors_to_check.add(name)
+
+            if not sectors_to_check:
+                continue
+
+            x0 = segment.lon_begin
+            y0 = segment.lat_begin
+            x1 = segment.lon_end
+            y1 = segment.lat_end
+            dx = x1 - x0
+            dy = y1 - y0
+            length_squared = dx * dx + dy * dy
+            line_bbox = (
+                min(x0, x1),
+                min(y0, y1),
+                max(x0, x1),
+                max(y0, y1),
+            )
+            line = LineString([(x0, y0), (x1, y1)])
 
             for sector_name in sectors_to_check:
-                sector = prepared_sectors.get(
-                    sector_name
-                )
-
+                sector = prepared_sectors.get(sector_name)
                 if sector is None:
                     continue
 
-                intervals = (
-                    _segment_sector_intervals(
-                        segment,
-                        sector,
-                    )
+                intervals = _segment_sector_intervals(
+                    segment,
+                    sector,
+                    line,
+                    line_bbox,
+                    x0,
+                    y0,
+                    dx,
+                    dy,
+                    length_squared,
                 )
 
-                state = states.get(
-                    sector_name,
-                    OUTSIDE,
-                )
+                state = states.get(sector_name, OUTSIDE)
 
-                # Aircraft is outside this sector
-                # during the whole segment.
                 if not intervals:
                     if state == TRACKED:
-                        pending = (
-                            pending_entries.pop(
-                                sector_name,
-                                None,
-                            )
-                        )
-
+                        pending = pending_entries.pop(sector_name, None)
                         if pending is not None:
                             _close_pending_entry(
                                 entries,
                                 pending,
                                 sector_name,
-                                pending[
-                                    "last_inside_time"
-                                ],
+                                pending["last_inside_time"],
                             )
 
-                    states[
-                        sector_name
-                    ] = OUTSIDE
-
+                    states[sector_name] = OUTSIDE
                     continue
 
                 for u_entry, u_exit in intervals:
-                    interval_entry = (
-                        _segment_time(
-                            segment,
-                            u_entry,
-                        )
-                    )
+                    interval_entry = _segment_time(segment, u_entry)
+                    interval_exit = _segment_time(segment, u_exit)
 
-                    interval_exit = (
-                        _segment_time(
-                            segment,
-                            u_exit,
-                        )
-                    )
-
-                    starts_inside = (
-                        u_entry <= tolerance
-                    )
-
-                    exits_here = (
-                        u_exit
-                        < 1.0 - tolerance
-                    )
-
-                    # ---------------------------------
-                    # TRACKED
-                    # ---------------------------------
-                    #
-                    # The aircraft previously made a
-                    # valid Entry into this sector.
-                    # Keep following it until it exits.
-                    # ---------------------------------
+                    starts_inside = u_entry <= tolerance
+                    exits_here = u_exit < 1.0 - tolerance
 
                     if state == TRACKED:
                         if starts_inside:
-                            pending = (
-                                pending_entries[
-                                    sector_name
-                                ]
-                            )
-
-                            pending[
-                                "last_inside_time"
-                            ] = interval_exit
+                            pending = pending_entries[sector_name]
+                            pending["last_inside_time"] = interval_exit
 
                             if exits_here:
-                                pending = (
-                                    pending_entries.pop(
-                                        sector_name
-                                    )
-                                )
-
+                                pending = pending_entries.pop(sector_name)
                                 _close_pending_entry(
                                     entries,
                                     pending,
                                     sector_name,
                                     interval_exit,
                                 )
-
                                 state = OUTSIDE
-
                             else:
                                 state = TRACKED
 
                             continue
 
-                        pending = (
-                            pending_entries.pop(
-                                sector_name,
-                                None,
-                            )
-                        )
-
+                        pending = pending_entries.pop(sector_name, None)
                         if pending is not None:
                             _close_pending_entry(
                                 entries,
                                 pending,
                                 sector_name,
-                                pending[
-                                    "last_inside_time"
-                                ],
+                                pending["last_inside_time"],
                             )
-
                         state = OUTSIDE
-
-                    # ---------------------------------
-                    # IGNORED
-                    # ---------------------------------
-                    #
-                    # The aircraft was already inside
-                    # when the sector became active.
-                    #
-                    # It must not generate Entry or Exit.
-                    # Wait until it physically leaves.
-                    # ---------------------------------
 
                     if state == IGNORED:
                         if starts_inside:
-                            if exits_here:
-                                state = OUTSIDE
-                            else:
-                                state = IGNORED
-
+                            state = OUTSIDE if exits_here else IGNORED
                             continue
-
                         state = OUTSIDE
 
-                    # ---------------------------------
-                    # OUTSIDE
-                    # ---------------------------------
-
-                    # If u_entry == 0, the aircraft was
-                    # already inside at the beginning of
-                    # the segment.
-                    #
-                    # Therefore it is NOT a new Entry.
                     if starts_inside:
-                        state = IGNORED
-
-                        if exits_here:
-                            state = OUTSIDE
-
+                        state = OUTSIDE if exits_here else IGNORED
                         continue
 
-                    # Real outside -> inside crossing.
-                    #
-                    # It is only a valid Entry if the
-                    # sector was already active when the
-                    # aircraft crossed the boundary.
-                    if not is_active(
-                        sector_name,
-                        interval_entry,
-                    ):
-                        if exits_here:
-                            state = OUTSIDE
-                        else:
-                            state = IGNORED
-
+                    if not schedule.is_active(sector_name, interval_entry):
+                        state = OUTSIDE if exits_here else IGNORED
                         continue
-
-                    # ---------------------------------
-                    # VALID ENTRY
-                    # ---------------------------------
 
                     if exits_here:
-                        # Entry and Exit occur in the
-                        # same trajectory segment.
                         entries.append(
                             Entry(
-                                flight_identifier=(
-                                    segment.flight_identifier
-                                ),
-                                call_sign=(
-                                    segment.call_sign
-                                ),
-                                sector_name=(
-                                    sector_name
-                                ),
-                                entry_time=(
-                                    interval_entry
-                                ),
-                                exit_time=(
-                                    interval_exit
-                                ),
+                                flight_identifier=segment.flight_identifier,
+                                call_sign=segment.call_sign,
+                                sector_name=sector_name,
+                                entry_time=interval_entry,
+                                exit_time=interval_exit,
                                 duration_seconds=(
-                                    interval_exit
-                                    - interval_entry
+                                    interval_exit - interval_entry
                                 ).total_seconds(),
                             )
                         )
-
                         state = OUTSIDE
-
                     else:
-                        # Valid Entry, but the aircraft
-                        # is still inside at the end of
-                        # this segment.
-                        #
-                        # Save it and continue following
-                        # it through the next segments.
-                        pending_entries[
-                            sector_name
-                        ] = {
-                            "flight_identifier": (
-                                segment.flight_identifier
-                            ),
-                            "call_sign": (
-                                segment.call_sign
-                            ),
-                            "entry_time": (
-                                interval_entry
-                            ),
-                            "last_inside_time": (
-                                interval_exit
-                            ),
+                        pending_entries[sector_name] = {
+                            "flight_identifier": segment.flight_identifier,
+                            "call_sign": segment.call_sign,
+                            "entry_time": interval_entry,
+                            "last_inside_time": interval_exit,
                         }
-
                         state = TRACKED
 
-                states[
-                    sector_name
-                ] = state
+                states[sector_name] = state
 
-    entries = _merge_entries(
-        entries,
-        reentry_time_seconds,
-    )
+    entries = _merge_entries(entries, reentry_time_seconds)
 
     return [
         entry
         for entry in entries
-        if entry.duration_seconds
-        >= minimum_time_seconds
+        if entry.duration_seconds >= minimum_time_seconds
     ]
