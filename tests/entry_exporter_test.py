@@ -3,15 +3,9 @@
 from datetime import datetime
 from pathlib import Path
 
-import pytest
-
 from src.models.entry import Entry
 from src.services.entry_exporter import export_entries_csv
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _entry(
     fid: int = 1,
@@ -35,91 +29,183 @@ def _entry(
     )
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
 class TestExportEntriesCsv:
-    """Tests for export_entries_csv."""
 
     def test_creates_file(self, tmp_path: Path):
-        """Export creates the output file."""
         out = tmp_path / "entries.csv"
+
         result = export_entries_csv([_entry()], out)
+
         assert result == out
         assert out.exists()
 
     def test_header_row(self, tmp_path: Path):
-        """First row contains the expected column headers."""
         out = tmp_path / "entries.csv"
+
         export_entries_csv([_entry()], out)
+
         lines = out.read_text().splitlines()
-        assert lines[0] == "Trajectory;CallSign;Sector;Entry;Exit;Duration_s"
+
+        assert lines[0] == "Trajectory;Sector;Entry;Exit;Duration_s"
 
     def test_single_entry_values(self, tmp_path: Path):
-        """A single entry produces the correct CSV row."""
-        e = _entry(
+        entry = _entry(
             fid=42,
             call_sign="BAW123",
             sector="E_WEST",
-            entry_h=8, entry_m=5, entry_s=0,
-            exit_h=8, exit_m=12, exit_s=30,
+            entry_h=8,
+            entry_m=5,
+            entry_s=0,
+            exit_h=8,
+            exit_m=12,
+            exit_s=30,
             duration=450.0,
         )
+
         out = tmp_path / "entries.csv"
-        export_entries_csv([e], out)
+
+        export_entries_csv([entry], out)
+
         lines = out.read_text().splitlines()
-        assert len(lines) == 2  # header + 1 row
-        assert lines[1] == "42;BAW123;E_WEST;08:05:00;08:12:30;450.0"
+
+        assert len(lines) == 2
+        assert lines[1] == "42;E_WEST;08:05:00;08:12:30;450"
+
+    def test_callsign_not_exported(self, tmp_path: Path):
+        entry = _entry(
+            fid=42,
+            call_sign="BAW123",
+            sector="E_WEST",
+        )
+
+        out = tmp_path / "entries.csv"
+
+        export_entries_csv([entry], out)
+
+        content = out.read_text()
+
+        assert "CallSign" not in content
+        assert "BAW123" not in content
 
     def test_multiple_entries_sorted(self, tmp_path: Path):
-        """Entries are sorted by (entry_time, flight_id, sector)."""
-        e1 = _entry(fid=2, sector="B", entry_h=9, exit_h=9, exit_m=5, duration=300.0)
-        e2 = _entry(fid=1, sector="A", entry_h=8, exit_h=8, exit_m=5, duration=300.0)
+        e1 = _entry(
+            fid=2,
+            sector="B",
+            entry_h=9,
+            exit_h=9,
+            exit_m=5,
+            duration=300.0,
+        )
+
+        e2 = _entry(
+            fid=1,
+            sector="A",
+            entry_h=8,
+            exit_h=8,
+            exit_m=5,
+            duration=300.0,
+        )
+
         out = tmp_path / "entries.csv"
+
         export_entries_csv([e1, e2], out)
+
         lines = out.read_text().splitlines()
-        # e2 (08:00) should come before e1 (09:00)
-        assert "1;TST001;A;08:00:00" in lines[1]
-        assert "2;TST001;B;09:00:00" in lines[2]
+
+        assert "1;A;08:00:00" in lines[1]
+        assert "2;B;09:00:00" in lines[2]
 
     def test_sort_disabled(self, tmp_path: Path):
-        """When sort=False, order is preserved as given."""
-        e1 = _entry(fid=2, sector="B", entry_h=9, exit_h=9, exit_m=5, duration=300.0)
-        e2 = _entry(fid=1, sector="A", entry_h=8, exit_h=8, exit_m=5, duration=300.0)
+        e1 = _entry(
+            fid=2,
+            sector="B",
+            entry_h=9,
+            exit_h=9,
+            exit_m=5,
+            duration=300.0,
+        )
+
+        e2 = _entry(
+            fid=1,
+            sector="A",
+            entry_h=8,
+            exit_h=8,
+            exit_m=5,
+            duration=300.0,
+        )
+
         out = tmp_path / "entries.csv"
+
         export_entries_csv([e1, e2], out, sort=False)
+
         lines = out.read_text().splitlines()
-        # e1 first because sort=False
-        assert "2;TST001;B;09:00:00" in lines[1]
-        assert "1;TST001;A;08:00:00" in lines[2]
+
+        assert "2;B;09:00:00" in lines[1]
+        assert "1;A;08:00:00" in lines[2]
 
     def test_empty_entries(self, tmp_path: Path):
-        """An empty list produces a file with only the header."""
         out = tmp_path / "entries.csv"
+
         export_entries_csv([], out)
+
         lines = out.read_text().splitlines()
+
         assert len(lines) == 1
-        assert "Trajectory" in lines[0]
+        assert lines[0] == "Trajectory;Sector;Entry;Exit;Duration_s"
 
     def test_custom_delimiter(self, tmp_path: Path):
-        """A custom delimiter is respected."""
         out = tmp_path / "entries.csv"
-        export_entries_csv([_entry()], out, delimiter=",")
-        lines = out.read_text().splitlines()
-        assert lines[0] == "Trajectory,CallSign,Sector,Entry,Exit,Duration_s"
 
-    def test_sub_second_duration(self, tmp_path: Path):
-        """Duration with decimals is formatted correctly."""
-        e = _entry(duration=123.4)
-        out = tmp_path / "entries.csv"
-        export_entries_csv([e], out)
+        export_entries_csv([_entry()], out, delimiter=",")
+
         lines = out.read_text().splitlines()
-        assert "123.4" in lines[1]
+
+        assert lines[0] == "Trajectory,Sector,Entry,Exit,Duration_s"
+
+    def test_duration_without_decimals(self, tmp_path: Path):
+        entry = _entry(duration=123.4)
+
+        out = tmp_path / "entries.csv"
+
+        export_entries_csv([entry], out)
+
+        lines = out.read_text().splitlines()
+
+        assert lines[1].endswith(";123")
+
+    def test_duration_rounds_to_nearest_second(self, tmp_path: Path):
+        entry = _entry(duration=123.6)
+
+        out = tmp_path / "entries.csv"
+
+        export_entries_csv([entry], out)
+
+        lines = out.read_text().splitlines()
+
+        assert lines[1].endswith(";124")
+
+    def test_time_without_milliseconds(self, tmp_path: Path):
+        entry = Entry(
+            flight_identifier=1,
+            call_sign="TST001",
+            sector_name="SECT_A",
+            entry_time=datetime(2016, 7, 28, 8, 5, 10, 583000),
+            exit_time=datetime(2016, 7, 28, 8, 10, 20, 927000),
+            duration_seconds=310.3,
+        )
+
+        out = tmp_path / "entries.csv"
+
+        export_entries_csv([entry], out)
+
+        lines = out.read_text().splitlines()
+
+        assert lines[1] == "1;SECT_A;08:05:10;08:10:20;310"
 
     def test_returns_path_object(self, tmp_path: Path):
-        """Return value is a Path pointing to the written file."""
         out = tmp_path / "result.csv"
+
         result = export_entries_csv([], out)
+
         assert isinstance(result, Path)
         assert result == out

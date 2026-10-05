@@ -1038,3 +1038,80 @@ class TestDetectEntries:
             result[0],
             Entry,
         )
+
+    def test_entry_exactly_at_waypoint_on_boundary(
+        self,
+        airspace,
+    ):
+        # The first segment ends exactly on the western edge of ES_1
+        # (lon = 0). Its intersection with the sector is a single point,
+        # so the aircraft only enters at the start of the second segment.
+        seg1 = _seg(
+            lon_begin=-5.0,
+            lat_begin=5.0,
+            fl_begin=100.0,
+            lon_end=0.0,
+            lat_end=5.0,
+            fl_end=100.0,
+            t_begin=time(9, 0),
+            t_end=time(9, 5),
+        )
+        seg2 = _seg(
+            lon_begin=0.0,
+            lat_begin=5.0,
+            fl_begin=100.0,
+            lon_end=20.0,
+            lat_end=5.0,
+            fl_end=100.0,
+            t_begin=time(9, 5),
+            t_end=time(9, 25),
+        )
+
+        result = detect_entries(
+            [_traj([seg1, seg2])],
+            airspace,
+        )
+
+        assert len(result) == 1
+        assert result[0].sector_name == "ES_1"
+        assert result[0].entry_time == datetime(2014, 2, 6, 9, 5)
+        assert result[0].exit_time == datetime(2014, 2, 6, 9, 20)
+
+
+    def test_entry_when_descent_reaches_top_level_at_waypoint(
+        self,
+        airspace,
+    ):
+        # The first segment descends from FL300 and reaches the top of
+        # ES_1 (FL245) exactly at its last point. The aircraft is inside
+        # from the start of the second segment.
+        seg1 = _seg(
+            lon_begin=2.0,
+            lat_begin=5.0,
+            fl_begin=300.0,
+            lon_end=4.0,
+            lat_end=5.0,
+            fl_end=245.0,
+            t_begin=time(9, 0),
+            t_end=time(9, 2),
+        )
+        seg2 = _seg(
+            lon_begin=4.0,
+            lat_begin=5.0,
+            fl_begin=245.0,
+            lon_end=20.0,
+            lat_end=5.0,
+            fl_end=200.0,
+            t_begin=time(9, 2),
+            t_end=time(9, 18),
+        )
+
+        result = detect_entries(
+            [_traj([seg1, seg2])],
+            airspace,
+        )
+
+        assert len(result) == 1
+        assert result[0].sector_name == "ES_1"
+        assert result[0].entry_time == datetime(2014, 2, 6, 9, 2)
+        assert result[0].exit_time == datetime(2014, 2, 6, 9, 13)

@@ -528,6 +528,11 @@ def detect_entries(
         states: dict[str, int] = {}
         pending_entries: dict[str, dict] = {}
 
+        # Sectors evaluated on the previous segment. This lets us distinguish
+        # between a trajectory that was already inside a sector and one that
+        # reaches the boundary exactly at the shared waypoint.
+        checked_in_previous_segment: set[str] = set()
+
         for segment in trajectory.segments:
             line = segment_lines[segment_index]
             candidate_names = spatial_candidates[segment_index]
@@ -549,7 +554,10 @@ def detect_entries(
                 )
 
             if not sectors_to_check:
+                checked_in_previous_segment = set()
                 continue
+
+            checked_in_this_segment: set[str] = set()
 
             x0 = segment.lon_begin
             y0 = segment.lat_begin
@@ -560,17 +568,9 @@ def detect_entries(
             length_squared = dx * dx + dy * dy
 
             if length_squared == 0:
-                for sector_name, state in list(states.items()):
-                    if state == TRACKED:
-                        pending = pending_entries.pop(sector_name, None)
-                        if pending is not None:
-                            _close_pending_entry(
-                                entries,
-                                pending,
-                                sector_name,
-                                pending["last_inside_time"],
-                            )
-                states.clear()
+                # No horizontal movement means this segment gives no new
+                # lateral-boundary information. Keep the current state and the
+                # previous-segment knowledge unchanged.
                 continue
 
             line_bbox = (
@@ -585,6 +585,9 @@ def detect_entries(
                 sector = prepared_sectors.get(sector_name)
                 if sector is None:
                     continue
+
+                was_checked_before = sector_name in checked_in_previous_segment
+                checked_in_this_segment.add(sector_name)
 
                 intervals = _segment_sector_intervals(
                     segment,
@@ -656,7 +659,12 @@ def detect_entries(
                             continue
                         state = OUTSIDE
 
-                    if starts_inside:
+                    # If the current segment starts on/in the sector, only
+                    # treat it as "already inside" when we do not know what
+                    # happened on the previous segment. If the previous segment
+                    # was checked and ended outside exactly on the boundary,
+                    # this is a real entry at the shared waypoint (u = 0).
+                    if starts_inside and not was_checked_before:
                         state = OUTSIDE if exits_here else IGNORED
                         continue
 
@@ -691,6 +699,8 @@ def detect_entries(
                     states.pop(sector_name, None)
                 else:
                     states[sector_name] = state
+
+            checked_in_previous_segment = checked_in_this_segment
 
     entries = _merge_entries(entries, reentry_time_seconds)
 

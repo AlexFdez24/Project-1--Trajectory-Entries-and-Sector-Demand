@@ -56,7 +56,7 @@ def export_entries_csv(
                     entry.sector_name,
                     _format_time(entry.entry_time),
                     _format_time(entry.exit_time),
-                    f"{entry.duration_seconds:.1f}",
+                    f"{entry.duration_seconds:.0f}",
                 ]
             )
 

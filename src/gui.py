@@ -1,6 +1,9 @@
 from datetime import datetime
+from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QPointF, QRectF, QUrl, Signal, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -9,6 +12,11 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QFileDialog,
     QFrame,
+    QGraphicsItem,
+    QGraphicsPolygonItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -27,6 +35,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shapely.ops import unary_union
 from src.services.airspace_builder import build_airspace
 from src.parsers.accs_parser import parse_accs
 from src.parsers.are_parser import parse_are
@@ -56,6 +65,337 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+class SectorPolygonItem(QGraphicsPolygonItem):
+    def __init__(self, sector_name: str, polygon: QPolygonF, callback) -> None:
+        super().__init__(polygon)
+        self.sector_name = sector_name
+        self.callback = callback
+        self.setAcceptHoverEvents(True)
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.callback(self.sector_name)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+class SectorMapView(QGraphicsView):
+    sector_clicked = Signal(str)
+    TILE_SIZE = 256
+    TILE_ZOOM = 6
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.map_scene = QGraphicsScene(self)
+        self.setScene(self.map_scene)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setBackgroundBrush(QBrush(QColor("#b8c8b0")))
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.sector_items: dict[str, list[QGraphicsPolygonItem]] = {}
+        self.sector_labels: dict[str, QGraphicsSimpleTextItem] = {}
+        self.label_positions: dict[str, QPointF] = {}
+        self.selected_sector: str | None = None
+        self.map_rect = QRectF()
+        self.zoom_level = 0
+        self.tile_cache: dict[tuple[int, int, int], QPixmap] = {}
+        self.tile_items = {}
+        self.pending_tiles = {}
+        self.network = QNetworkAccessManager(self)
+        self.network.setProxy(
+            QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
+        )
+        self.horizontalScrollBar().valueChanged.connect(
+            lambda _: self.load_visible_tiles()
+        )
+        self.verticalScrollBar().valueChanged.connect(
+            lambda _: self.load_visible_tiles()
+        )
+    def coordinate_degrees(self, longitude: float, latitude: float) -> tuple[float, float]:
+        lon = float(longitude) / 60.0
+        lat = float(latitude) / 60.0
+        return lon, max(-85.0511, min(85.0511, lat))
+    def world_point(self, longitude: float, latitude: float) -> QPointF:
+        lon, lat = self.coordinate_degrees(longitude, latitude)
+        world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
+        x = (lon + 180.0) / 360.0 * world_size
+        lat_rad = radians(lat)
+        y = (
+            1.0
+            - log(tan(lat_rad) + 1.0 / max(1e-12, __import__("math").cos(lat_rad))) / pi
+        ) / 2.0 * world_size
+        return QPointF(x, y)
+    def polygon_geometries(self, geometry):
+        if geometry is None or getattr(geometry, "is_empty", True):
+            return []
+        if getattr(geometry, "geom_type", "") == "Polygon":
+            return [geometry]
+        polygons = []
+        for part in getattr(geometry, "geoms", []):
+            polygons.extend(self.polygon_geometries(part))
+        return polygons
+    def geometry_at_level(self, sector, flight_level: int):
+        polygons = []
+        for volume in getattr(sector, "volumes", []):
+            try:
+                if volume.contains_level(flight_level):
+                    polygons.append(volume.polygon)
+            except Exception:
+                continue
+        if not polygons:
+            return None
+        try:
+            return unary_union(polygons)
+        except Exception:
+            return None
+    def normal_pen(self) -> QPen:
+        pen = QPen(QColor("#365b78"))
+        pen.setWidthF(1.15)
+        pen.setCosmetic(True)
+        return pen
+    def selected_pen(self) -> QPen:
+        pen = QPen(QColor("#064ea8"))
+        pen.setWidthF(2.5)
+        pen.setCosmetic(True)
+        return pen
+    def normal_brush(self) -> QBrush:
+        color = QColor("#8db7d6")
+        color.setAlpha(72)
+        return QBrush(color)
+    def selected_brush(self) -> QBrush:
+        color = QColor("#2f7fc1")
+        color.setAlpha(145)
+        return QBrush(color)
+    def set_sectors(self, sectors, flight_level: int) -> None:
+        self.map_scene.clear()
+        self.tile_items = {}
+        self.pending_tiles = {}
+        self.sector_items = {}
+        self.sector_labels = {}
+        self.label_positions = {}
+        self.selected_sector = None
+        sector_geometries = []
+        bounds = []
+        for sector in sectors:
+            geometry = self.geometry_at_level(sector, flight_level)
+            if geometry is None or getattr(geometry, "is_empty", True):
+                continue
+            sector_geometries.append((sector, geometry))
+            try:
+                min_lon, min_lat, max_lon, max_lat = geometry.bounds
+                p1 = self.world_point(min_lon, min_lat)
+                p2 = self.world_point(max_lon, max_lat)
+                bounds.append(
+                    (
+                        min(p1.x(), p2.x()),
+                        min(p1.y(), p2.y()),
+                        max(p1.x(), p2.x()),
+                        max(p1.y(), p2.y()),
+                    )
+                )
+            except Exception:
+                pass
+        if bounds:
+            min_x = min(value[0] for value in bounds)
+            min_y = min(value[1] for value in bounds)
+            max_x = max(value[2] for value in bounds)
+            max_y = max(value[3] for value in bounds)
+            width = max(max_x - min_x, 1.0)
+            height = max(max_y - min_y, 1.0)
+            padding = max(width, height) * 0.08
+            self.map_rect = QRectF(
+                min_x - padding,
+                min_y - padding,
+                width + 2 * padding,
+                height + 2 * padding,
+            )
+            world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
+            self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
+            self.load_background_tiles(self.map_rect)
+        else:
+            self.map_rect = QRectF()
+            self.map_scene.setSceneRect(QRectF(-1, -1, 2, 2))
+        label_candidates = []
+        for sector, geometry in sector_geometries:
+            for polygon in self.polygon_geometries(geometry):
+                points = [
+                    self.world_point(coord[0], coord[1])
+                    for coord in polygon.exterior.coords
+                ]
+                if len(points) < 3:
+                    continue
+                item = SectorPolygonItem(
+                    sector.name,
+                    QPolygonF(points),
+                    self.sector_clicked.emit,
+                )
+                item.setPen(self.normal_pen())
+                item.setBrush(self.normal_brush())
+                item.setZValue(10)
+                self.map_scene.addItem(item)
+                self.sector_items.setdefault(sector.name, []).append(item)
+            try:
+                point = geometry.representative_point()
+                position = self.world_point(point.x, point.y)
+                self.label_positions[sector.name] = position
+                label_candidates.append((float(geometry.area), sector.name, position))
+            except Exception:
+                pass
+        label_candidates.sort(reverse=True)
+        label_limit = 42 if len(label_candidates) <= 55 else 30
+        for _, sector_name, position in label_candidates[:label_limit]:
+            label = QGraphicsSimpleTextItem(sector_name)
+            font = QFont("Arial", 7)
+            font.setWeight(QFont.Weight.DemiBold)
+            label.setFont(font)
+            label.setBrush(QBrush(QColor("#17324a")))
+            label.setFlag(
+                QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations,
+                True,
+            )
+            label.setPos(position)
+            label.setZValue(20)
+            self.map_scene.addItem(label)
+            self.sector_labels[sector_name] = label
+        if bounds:
+            self.fit_to_europe()
+    def load_background_tiles(self, rect: QRectF) -> None:
+        z = self.TILE_ZOOM
+        max_tile = (2 ** z) - 1
+        x0 = max(0, int(rect.left() // self.TILE_SIZE) - 1)
+        x1 = min(max_tile, int(rect.right() // self.TILE_SIZE) + 1)
+        y0 = max(0, int(rect.top() // self.TILE_SIZE) - 1)
+        y1 = min(max_tile, int(rect.bottom() // self.TILE_SIZE) + 1)
+        tile_count = (x1 - x0 + 1) * (y1 - y0 + 1)
+        if tile_count > 420:
+            return
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                self.add_tile(z, x, y)
+    def load_visible_tiles(self) -> None:
+        if self.viewport().width() <= 0 or self.viewport().height() <= 0:
+            return
+        visible = self.mapToScene(self.viewport().rect()).boundingRect()
+        self.load_background_tiles(visible)
+    def add_tile(self, z: int, x: int, y: int) -> None:
+        key = (z, x, y)
+        if key in self.tile_cache:
+            self.place_tile(key, self.tile_cache[key])
+            return
+        if key in self.pending_tiles.values():
+            return
+        if key in self.pending_tiles.values():
+            return
+        url = QUrl(
+            f"https://server.arcgisonline.com/ArcGIS/rest/services/"
+            f"World_Physical_Map/MapServer/tile/{z}/{y}/{x}"
+        )
+        request = QNetworkRequest(url)
+        request.setRawHeader(
+            b"User-Agent",
+            b"PGTA-Trajectory-Sector-Demand/1.0",
+        )
+        reply = self.network.get(request)
+        self.pending_tiles[reply] = key
+        reply.finished.connect(lambda r=reply: self.tile_finished(r))
+    def tile_finished(self, reply) -> None:
+        key = self.pending_tiles.pop(reply, None)
+        if key is None:
+            reply.deleteLater()
+            return
+        data = reply.readAll()
+        pixmap = QPixmap()
+        if pixmap.loadFromData(bytes(data)):
+            self.tile_cache[key] = pixmap
+            self.place_tile(key, pixmap)
+        reply.deleteLater()
+    def place_tile(self, key, pixmap: QPixmap) -> None:
+        if key in self.tile_items:
+            return
+        z, x, y = key
+        if z != self.TILE_ZOOM:
+            return
+        item = self.map_scene.addPixmap(pixmap)
+        item.setPos(x * self.TILE_SIZE, y * self.TILE_SIZE)
+        item.setOpacity(1.0)
+        item.setZValue(-100)
+        self.tile_items[key] = item
+    def ensure_selected_label(self, sector_name: str) -> None:
+        if sector_name in self.sector_labels:
+            return
+        position = self.label_positions.get(sector_name)
+        if position is None:
+            return
+        label = QGraphicsSimpleTextItem(sector_name)
+        font = QFont("Arial", 8)
+        font.setBold(True)
+        label.setFont(font)
+        label.setBrush(QBrush(QColor("#063f78")))
+        label.setFlag(
+            QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations,
+            True,
+        )
+        label.setPos(position)
+        label.setZValue(25)
+        self.map_scene.addItem(label)
+        self.sector_labels[sector_name] = label
+    def highlight_sector(self, sector_name: str | None) -> None:
+        self.selected_sector = sector_name
+        if sector_name:
+            self.ensure_selected_label(sector_name)
+        for name, items in self.sector_items.items():
+            selected = name == sector_name
+            for item in items:
+                item.setPen(self.selected_pen() if selected else self.normal_pen())
+                item.setBrush(self.selected_brush() if selected else self.normal_brush())
+                item.setZValue(12 if selected else 10)
+        for name, label in self.sector_labels.items():
+            font = label.font()
+            font.setBold(name == sector_name)
+            label.setFont(font)
+            label.setBrush(
+                QBrush(QColor("#063f78" if name == sector_name else "#17324a"))
+            )
+    def europe_rect(self) -> QRectF:
+        north_west = self.world_point(-15.0 * 60.0, 72.0 * 60.0)
+        south_east = self.world_point(40.0 * 60.0, 30.0 * 60.0)
+        left = min(north_west.x(), south_east.x())
+        top = min(north_west.y(), south_east.y())
+        right = max(north_west.x(), south_east.x())
+        bottom = max(north_west.y(), south_east.y())
+        return QRectF(left, top, right - left, bottom - top)
+    def fit_to_europe(self) -> None:
+        rect = self.europe_rect()
+        self.resetTransform()
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.zoom_level = 0
+        self.load_visible_tiles()
+    def fit_to_sectors(self) -> None:
+        if self.map_rect.isNull() or self.map_rect.isEmpty():
+            return
+        self.resetTransform()
+        self.fitInView(self.map_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.zoom_level = 0
+        self.load_visible_tiles()
+        self.load_visible_tiles()
+    def zoom_in(self) -> None:
+        if self.zoom_level < 12:
+            self.scale(1.18, 1.18)
+            self.zoom_level += 1
+            self.load_visible_tiles()
+    def zoom_out(self) -> None:
+        if self.zoom_level > -4:
+            self.scale(1 / 1.18, 1 / 1.18)
+            self.zoom_level -= 1
+            self.load_visible_tiles()
+    def wheelEvent(self, event) -> None:
+        if event.angleDelta().y() > 0:
+            self.zoom_in()
+        else:
+            self.zoom_out()
+        event.accept()
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.load_visible_tiles()
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -324,6 +664,16 @@ class MainWindow(QMainWindow):
         self.centre_input.addItem("All centres")
         self.centre_input.currentTextChanged.connect(self.refresh_active_sectors)
         controls_layout.addWidget(self.centre_input)
+        controls_layout.addSpacing(12)
+        controls_layout.addWidget(QLabel("Flight level"))
+        self.flight_level_input = QSpinBox()
+        self.flight_level_input.setRange(0, 660)
+        self.flight_level_input.setSingleStep(5)
+        self.flight_level_input.setValue(350)
+        self.flight_level_input.setPrefix("FL")
+        self.flight_level_input.setMinimumWidth(90)
+        self.flight_level_input.valueChanged.connect(self.refresh_active_sectors)
+        controls_layout.addWidget(self.flight_level_input)
         controls_layout.addStretch()
         self.airspace_status = QLabel("Data not loaded")
         self.airspace_status.setObjectName("status")
@@ -361,15 +711,47 @@ class MainWindow(QMainWindow):
         map_panel = QFrame()
         map_panel.setObjectName("mapPanel")
         map_layout = QVBoxLayout(map_panel)
+        map_header = QHBoxLayout()
         map_title = QLabel("Sector map")
         map_title.setObjectName("sectionTitle")
-        map_layout.addWidget(map_title)
-        self.map_placeholder = QLabel(
-            "Airspace map\n\nThe sector geometry will be displayed here."
-        )
-        self.map_placeholder.setObjectName("mapPlaceholder")
-        self.map_placeholder.setAlignment(Qt.AlignCenter)
-        map_layout.addWidget(self.map_placeholder, 1)
+        self.map_level_label = QLabel("FL350")
+        self.map_level_label.setObjectName("mapLevelTag")
+        active_legend = QLabel("● Active sector")
+        active_legend.setObjectName("activeLegend")
+        selected_legend = QLabel("● Selected")
+        selected_legend.setObjectName("selectedLegend")
+        fit_button = QPushButton("Fit")
+        fit_button.setObjectName("mapButton")
+        fit_button.setFixedWidth(55)
+        map_header.addWidget(map_title)
+        map_header.addSpacing(12)
+        map_header.addWidget(self.map_level_label)
+        map_header.addStretch()
+        map_header.addWidget(active_legend)
+        map_header.addSpacing(8)
+        map_header.addWidget(selected_legend)
+        map_header.addSpacing(10)
+        attribution = QLabel("Map: Esri World Physical")
+        attribution.setObjectName("mapAttribution")
+        zoom_out_button = QPushButton("−")
+        zoom_out_button.setObjectName("zoomButton")
+        zoom_out_button.setFixedSize(34, 30)
+        zoom_in_button = QPushButton("+")
+        zoom_in_button.setObjectName("zoomButton")
+        zoom_in_button.setFixedSize(34, 30)
+        map_header.addWidget(attribution)
+        map_header.addSpacing(10)
+        map_header.addWidget(zoom_out_button)
+        map_header.addWidget(zoom_in_button)
+        map_header.addWidget(fit_button)
+        map_layout.addLayout(map_header)
+        self.sector_map = SectorMapView()
+        self.sector_map.setObjectName("sectorMapView")
+        self.sector_map.sector_clicked.connect(self.select_sector_from_map)
+        zoom_out_button.clicked.connect(self.sector_map.zoom_out)
+        zoom_in_button.clicked.connect(self.sector_map.zoom_in)
+        fit_button.clicked.connect(self.sector_map.fit_to_sectors)
+        map_layout.addWidget(self.sector_map, 1)
         content.addWidget(map_panel, 1)
         main_layout.addLayout(content, 1)
         timeline = QFrame()
@@ -487,14 +869,26 @@ class MainWindow(QMainWindow):
     def update_selected_sector(self) -> None:
         selected = self.sector_table.selectedItems()
         if not selected:
+            self.sector_map.highlight_sector(None)
             return
         row = selected[0].row()
         sector = self.sector_table.item(row, 0).text()
         capacity = self.sector_table.item(row, 2).text()
         self.selected_sector.setText(sector)
         self.sector_info.setText(
+            f"Flight level: FL{self.flight_level_input.value()}\n"
             f"Entries: -\nCapacity: {capacity}\nCapacity used: -"
         )
+        self.sector_map.highlight_sector(sector)
+    def select_sector_from_map(self, sector_name: str) -> None:
+        for row in range(self.sector_table.rowCount()):
+            item = self.sector_table.item(row, 0)
+            if item is not None and item.text() == sector_name:
+                if self.sector_table.isRowHidden(row):
+                    self.sector_search.clear()
+                self.sector_table.selectRow(row)
+                self.sector_table.scrollToItem(item)
+                return
     def selected_datetime(self) -> datetime:
         selected_date = self.date_input.date()
         minutes = self.time_slider.value()
@@ -511,11 +905,20 @@ class MainWindow(QMainWindow):
         moment = self.selected_datetime()
         selected_centre = self.centre_input.currentText()
         acc_name = None if selected_centre == "All centres" else selected_centre
+        flight_level = self.flight_level_input.value()
         active_sectors = self.airspace.active_sectors(moment, acc_name)
-        active_sectors.sort(key=lambda sector: sector.name)
+        visible_sectors = [
+            sector
+            for sector in active_sectors
+            if any(
+                volume.contains_level(flight_level)
+                for volume in getattr(sector, "volumes", [])
+            )
+        ]
+        visible_sectors.sort(key=lambda sector: sector.name)
         self.sector_table.clearSelection()
-        self.sector_table.setRowCount(len(active_sectors))
-        for row, sector in enumerate(active_sectors):
+        self.sector_table.setRowCount(len(visible_sectors))
+        for row, sector in enumerate(visible_sectors):
             capacity = self.capacity_by_sector.get(sector.name)
             self.sector_table.setItem(row, 0, QTableWidgetItem(sector.name))
             self.sector_table.setItem(row, 1, QTableWidgetItem("-"))
@@ -525,8 +928,13 @@ class MainWindow(QMainWindow):
                 QTableWidgetItem("-" if capacity is None else str(capacity)),
             )
         self.filter_sector_table(self.sector_search.text())
+        self.sector_map.set_sectors(visible_sectors, flight_level)
+        self.map_level_label.setText(f"FL{flight_level}")
         self.selected_sector.setText("No sector selected")
-        self.sector_info.setText("Entries: -\nCapacity: -\nCapacity used: -")
+        self.sector_info.setText(
+            f"Flight level: FL{flight_level}\n"
+            "Entries: -\nCapacity: -\nCapacity used: -"
+        )
         if acc_name is None:
             active_centres = {
                 period.acc_name
@@ -534,7 +942,7 @@ class MainWindow(QMainWindow):
                 if period.contains(moment)
             }
             self.airspace_status.setText(
-                f"{len(active_sectors)} active sectors · "
+                f"{len(visible_sectors)} sectors at FL{flight_level} · "
                 f"{len(active_centres)} active centres · "
                 f"{len(self.trajectories)} trajectories"
             )
@@ -547,7 +955,7 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self.airspace_status.setText(
-                    f"{len(active_sectors)} active sectors · "
+                    f"{len(visible_sectors)} sectors at FL{flight_level} · "
                     f"configuration {configuration.name} · "
                     f"{len(self.trajectories)} trajectories"
                 )
@@ -701,6 +1109,48 @@ class MainWindow(QMainWindow):
             }
             QPushButton#browseButton {
                 min-width: 80px;
+            }
+            QPushButton#mapButton {
+                padding: 5px 10px;
+                min-width: 45px;
+            }
+            QPushButton#zoomButton {
+                color: #111111;
+                background: white;
+                border: 1px solid #cbd1d8;
+                border-radius: 5px;
+                padding: 0;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            QPushButton#zoomButton:hover {
+                background: #eef2f5;
+            }
+            QLabel#mapLevelTag {
+                color: #174ea6;
+                background: #e7f0fb;
+                border-radius: 8px;
+                padding: 4px 9px;
+                font-weight: 700;
+            }
+            QLabel#activeLegend {
+                color: #6f9fca;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#selectedLegend {
+                color: #0b57d0;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#mapAttribution {
+                color: #6b7280;
+                font-size: 9px;
+            }
+            QGraphicsView#sectorMapView {
+                background: #b8c8b0;
+                border: 1px solid #d4dae1;
+                border-radius: 6px;
             }
             QLineEdit,
             QComboBox,
