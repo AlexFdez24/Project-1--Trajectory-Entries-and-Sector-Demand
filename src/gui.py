@@ -257,7 +257,9 @@ class SectorMapView(QGraphicsView):
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
         if bounds:
-            self.fit_to_europe()
+            # Automatically fit the view to the sectors currently displayed.
+            # This is the same view obtained by pressing the Fit button.
+            self.fit_to_sectors()
     def load_background_tiles(self, rect: QRectF) -> None:
         z = self.TILE_ZOOM
         max_tile = (2 ** z) - 1
