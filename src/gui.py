@@ -134,6 +134,7 @@ class SectorMapView(QGraphicsView):
         self.sector_labels: dict[str, QGraphicsSimpleTextItem] = {}
         self.label_positions: dict[str, QPointF] = {}
         self.selected_sector: str | None = None
+        self.sector_statuses: dict[str, str] = {}
         self.map_rect = QRectF()
         self.zoom_level = 0
         self.tile_cache: dict[tuple[int, int, int], QPixmap] = {}
@@ -208,19 +209,76 @@ class SectorMapView(QGraphicsView):
         pen.setWidthF(1.15)
         pen.setCosmetic(True)
         return pen
-    def selected_pen(self) -> QPen:
-        pen = QPen(QColor("#064ea8"))
-        pen.setWidthF(2.5)
+    def selected_pen(self, sector_name: str) -> QPen:
+        # Use a stronger border matching the sector's current status colour.
+        status = getattr(self, "sector_statuses", {}).get(sector_name)
+        if status == "overloaded":
+            color = QColor("#b91c1c")
+        elif status == "warning":
+            color = QColor("#ea8a00")
+        else:
+            color = QColor("#2563eb")
+        pen = QPen(color)
+        pen.setWidthF(3.0)
         pen.setCosmetic(True)
         return pen
     def normal_brush(self) -> QBrush:
         color = QColor("#8db7d6")
         color.setAlpha(72)
         return QBrush(color)
-    def selected_brush(self) -> QBrush:
-        color = QColor("#2f7fc1")
-        color.setAlpha(145)
+
+    def selected_normal_brush(self) -> QBrush:
+        # Same blue tone as the normal sector, with a clearly stronger intensity.
+        color = QColor("#6fa9d2")
+        color.setAlpha(235)
         return QBrush(color)
+
+    def warning_brush(self) -> QBrush:
+        color = QColor("#f59e0b")
+        color.setAlpha(105)
+        return QBrush(color)
+
+    def selected_warning_brush(self) -> QBrush:
+        # Same orange tone as the warning state, with a slightly stronger intensity.
+        color = QColor("#f59e0b")
+        color.setAlpha(190)
+        return QBrush(color)
+
+    def overloaded_brush(self) -> QBrush:
+        color = QColor("#dc2626")
+        color.setAlpha(115)
+        return QBrush(color)
+
+    def selected_overloaded_brush(self) -> QBrush:
+        # Same red tone as the overloaded state, with a slightly stronger intensity.
+        color = QColor("#dc2626")
+        color.setAlpha(200)
+        return QBrush(color)
+
+    def status_brush(self, sector_name: str, selected: bool = False) -> QBrush:
+        status = getattr(self, "sector_statuses", {}).get(sector_name)
+        if status == "overloaded":
+            return (
+                self.selected_overloaded_brush()
+                if selected
+                else self.overloaded_brush()
+            )
+        if status == "warning":
+            return (
+                self.selected_warning_brush()
+                if selected
+                else self.warning_brush()
+            )
+        return self.selected_normal_brush() if selected else self.normal_brush()
+
+    def set_sector_statuses(self, statuses: dict[str, str]) -> None:
+        self.sector_statuses = statuses
+        for name, items in self.sector_items.items():
+            for item in items:
+                item.setPen(
+                    self.selected_pen(name) if name == self.selected_sector else self.normal_pen()
+                )
+                item.setBrush(self.status_brush(name, selected=name == self.selected_sector))
     def set_sectors(self, sectors, flight_level: int) -> None:
         self.map_scene.clear()
         self.tile_items = {}
@@ -229,6 +287,7 @@ class SectorMapView(QGraphicsView):
         self.sector_labels = {}
         self.label_positions = {}
         self.selected_sector = None
+        self.sector_statuses = {}
         sector_geometries = []
         bounds = []
         for sector in sectors:
@@ -285,7 +344,7 @@ class SectorMapView(QGraphicsView):
                     self.sector_clicked.emit,
                 )
                 item.setPen(self.normal_pen())
-                item.setBrush(self.normal_brush())
+                item.setBrush(self.status_brush(sector.name))
                 item.setZValue(10)
                 self.map_scene.addItem(item)
                 self.sector_items.setdefault(sector.name, []).append(item)
@@ -302,7 +361,7 @@ class SectorMapView(QGraphicsView):
             font = QFont("Arial", 7)
             font.setWeight(QFont.Weight.DemiBold)
             label.setFont(font)
-            label.setBrush(QBrush(QColor("#17324a")))
+            label.setBrush(QBrush(QColor("#174ea6")))
             label.setFlag(
                 QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations,
                 True,
@@ -404,8 +463,9 @@ class SectorMapView(QGraphicsView):
         for name, items in self.sector_items.items():
             selected = name == sector_name
             for item in items:
-                item.setPen(self.selected_pen() if selected else self.normal_pen())
-                item.setBrush(self.selected_brush() if selected else self.normal_brush())
+                # Selection keeps the status fill and adds a much stronger status-coloured border.
+                item.setPen(self.selected_pen(name) if selected else self.normal_pen())
+                item.setBrush(self.status_brush(name, selected=selected))
                 item.setZValue(12 if selected else 10)
         for name, label in self.sector_labels.items():
             font = label.font()
@@ -837,7 +897,7 @@ class MainWindow(QMainWindow):
         self.sector_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.sector_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.sector_table.verticalHeader().setVisible(False)
-        self.sector_table.setAlternatingRowColors(True)
+        self.sector_table.setAlternatingRowColors(False)
         self.sector_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sector_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.sector_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -867,6 +927,10 @@ class MainWindow(QMainWindow):
         active_legend.setObjectName("activeLegend")
         selected_legend = QLabel("● Selected")
         selected_legend.setObjectName("selectedLegend")
+        warning_legend = QLabel("● 80–100% capacity")
+        warning_legend.setObjectName("warningLegend")
+        overloaded_legend = QLabel("● Overloaded >100%")
+        overloaded_legend.setObjectName("overloadedLegend")
         fit_button = QPushButton("Fit")
         fit_button.setObjectName("mapButton")
         fit_button.setFixedWidth(55)
@@ -877,6 +941,10 @@ class MainWindow(QMainWindow):
         map_header.addWidget(active_legend)
         map_header.addSpacing(8)
         map_header.addWidget(selected_legend)
+        map_header.addSpacing(8)
+        map_header.addWidget(warning_legend)
+        map_header.addSpacing(8)
+        map_header.addWidget(overloaded_legend)
         map_header.addSpacing(10)
         zoom_out_button = QPushButton("−")
         zoom_out_button.setObjectName("zoomButton")
@@ -1307,7 +1375,59 @@ class MainWindow(QMainWindow):
             self.sector_table.setItem(
                 row, 1, QTableWidgetItem("-" if count is None else str(count))
             )
+        self.update_sector_status_colors()
         self.update_selected_sector()
+
+    def update_sector_status_colors(self) -> None:
+        """Update map status colours while keeping the sector table neutral."""
+        statuses: dict[str, str] = {}
+        start, end = self.window_bounds()
+
+        for row in range(self.sector_table.rowCount()):
+            sector_item = self.sector_table.item(row, 0)
+            entries_item = self.sector_table.item(row, 1)
+            if sector_item is None:
+                continue
+
+            sector_name = sector_item.text()
+            status = None
+            if entries_item is not None and self.entry_index is not None:
+                hourly_capacity = self.capacity_by_sector.get(sector_name)
+                if hourly_capacity is not None and hourly_capacity > 0:
+                    demand = self.entry_index.demand_for_window(
+                        sector_name, start, end, hourly_capacity
+                    )
+                    utilisation = (
+                        demand.demand / demand.capacity
+                        if demand.capacity > 0
+                        else 0.0
+                    )
+                    if utilisation > 1.0:
+                        status = "overloaded"
+                    elif utilisation >= 0.80:
+                        status = "warning"
+
+            if status is not None:
+                statuses[sector_name] = status
+
+            # The table stays completely neutral: every non-selected cell is
+            # white and capacity status colours are shown only on the map.
+            selected = bool(
+                self.sector_table.item(row, 0)
+                and self.sector_table.item(row, 0).isSelected()
+            )
+            for column in range(self.sector_table.columnCount()):
+                item = self.sector_table.item(row, column)
+                if item is None:
+                    continue
+                if selected:
+                    item.setBackground(QBrush(QColor("#d7e4fa")))
+                    item.setForeground(QBrush(QColor("#111111")))
+                else:
+                    item.setBackground(QBrush(QColor("#ffffff")))
+                    item.setForeground(QBrush(QColor("#111111")))
+
+        self.sector_map.set_sector_statuses(statuses)
 
     def update_selected_sector(self) -> None:
         selected = self.sector_table.selectedItems()
@@ -1321,6 +1441,7 @@ class MainWindow(QMainWindow):
             self.entry_sector_input.blockSignals(True)
             self.entry_sector_input.setCurrentIndex(-1)
             self.entry_sector_input.blockSignals(False)
+            self.update_sector_status_colors()
             return
 
         row = selected[0].row()
@@ -1351,6 +1472,7 @@ class MainWindow(QMainWindow):
             f"Capacity used: {used_text}"
         )
         self.sector_map.highlight_sector(sector)
+        self.update_sector_status_colors()
         if self.entry_index is None:
             window_description = "Calculating entries for the selected parameters..."
         else:
@@ -1418,7 +1540,6 @@ class MainWindow(QMainWindow):
             )
         ]
         visible_sectors.sort(key=lambda sector: sector.name)
-        previous_sector = self.current_sector_name
         self.sector_table.blockSignals(True)
         self.sector_table.clearSelection()
         self.sector_table.setRowCount(len(visible_sectors))
@@ -1441,21 +1562,9 @@ class MainWindow(QMainWindow):
         self.sector_map.set_sectors(visible_sectors, flight_level)
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
-        selected_row = next(
-            (row for row, sector in enumerate(visible_sectors)
-             if sector.name == previous_sector and not self.sector_table.isRowHidden(row)),
-            None,
-        )
-        if selected_row is None:
-            selected_row = next(
-                (row for row in range(self.sector_table.rowCount())
-                 if not self.sector_table.isRowHidden(row)),
-                None,
-            )
-        if selected_row is not None:
-            self.sector_table.selectRow(selected_row)
-        else:
-            self.update_selected_sector()
+        self.sector_table.clearSelection()
+        self.current_sector_name = None
+        self.update_selected_sector()
         if acc_name is None:
             active_centres = {
                 period.acc_name
@@ -1682,6 +1791,16 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
                 font-weight: 600;
             }
+            QLabel#warningLegend {
+                color: #e67e00;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#overloadedLegend {
+                color: #b91c1c;
+                font-size: 11px;
+                font-weight: 600;
+            }
             QGraphicsView#sectorMapView {
                 background: #b8c8b0;
                 border: 1px solid #d4dae1;
@@ -1732,8 +1851,16 @@ class MainWindow(QMainWindow):
                 background: white;
                 border: 1px solid #cbd1d8;
                 gridline-color: #edf0f2;
-                selection-background-color: #e8eef8;
+                selection-background-color: #d7e4fa;
                 selection-color: #111111;
+            }
+            QTableWidget::item {
+                background: white;
+                color: #111111;
+            }
+            QTableWidget::item:selected {
+                background: #d7e4fa;
+                color: #111111;
             }
             QHeaderView::section {
                 color: #111111;
