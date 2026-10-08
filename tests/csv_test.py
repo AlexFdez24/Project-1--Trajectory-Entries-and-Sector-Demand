@@ -29,3 +29,30 @@ def test_read_real_csv_file():
 
         assert isinstance(capacity.hourly_capacity, int)
         assert capacity.hourly_capacity >= 0
+
+def _write(tmp_path, text):
+    path = tmp_path / "cap.csv"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_zero_negative_empty_and_malformed_are_invalid(tmp_path):
+    path = _write(
+        tmp_path,
+        "Sector;Capacity\n"
+        "OK1;12\n"
+        "ZERO;0\n"
+        "NEG;-3\n"
+        "EMPTYCAP;\n"
+        "LETTERS;abc\n"
+        "DOTS;1.2.3\n"
+        "INF;inf\n"
+        "NAN;nan\n"
+        ";10\n"
+        "BIG;5000\n",
+    )
+
+    valid, invalid = read_capacities_from_csv(path)
+
+    assert {(c.sector_name, c.hourly_capacity) for c in valid} == {("OK1", 12), ("BIG", 999)}
+    assert len(invalid) == 8

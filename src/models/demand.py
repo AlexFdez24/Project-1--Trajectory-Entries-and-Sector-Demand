@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from dataclasses import dataclass
+from datetime import datetime
+
 
 @dataclass
 class Demand:
@@ -19,3 +22,11 @@ class Demand:
             return False
 
         return self.demand > self.capacity
+
+    @property
+    def excess(self) -> float:
+        """Entries above capacity (0 when not overloaded or no capacity)."""
+        if not self.overloaded:
+            return 0.0
+
+        return self.demand - self.capacity
