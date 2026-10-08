@@ -13,7 +13,6 @@ from datetime import datetime
 #   exit_time         : Time when the flight exits the sector [datetime].
 #   duration_seconds  : Total time spent inside the sector in seconds [float].
 # ========================================================================================================
-
 @dataclass
 class Entry:
     flight_identifier: int

@@ -7,21 +7,31 @@ from shapely.ops import unary_union
 
 from src.models.inputData import AirspacePoint
 
-# ---------------------------------------------------------------------------
-# Volume  (airblock + vertical band)
-# ---------------------------------------------------------------------------
-
+# ===============================================================================================
+# Class: Volume
+# Description: Defines a 3D volume formed by a 2D airblock and vertical flight level boundaries.
+#
+# Attributes:
+#   airblock_name   : Name of the airblock [str].
+#   bottom_level    : Minimum flight level [float].
+#   top_level       : Maximum flight level [float].
+#   points          : Geographical boundary points defining the airspace [list[AirspacePoint]].
+#
+# Properties:
+#   polygon         : Dynamically constructs the 2D Shapely airspace [Polygon].
+#
+# Methods:
+#   contains_level  : Checks if a given flight level falls within the vertical bounds [bool].
+#   overlaps_levels : Checks if a flight level interval overlaps with the volume limits [bool].
+# ===============================================================================================
 @dataclass
 class Volume:
     airblock_name: str
     bottom_level: float
     top_level: float
     points: list[AirspacePoint] = field(default_factory=list)
+    
     _polygon: Polygon | None = field(default=None, init=False, repr=False, compare=False)
-
-    # ------------------------------------------------------------------
-    # Vertical containment
-    # ------------------------------------------------------------------
 
     def contains_level(self, flight_level: float) -> bool:
         return self.bottom_level <= flight_level < self.top_level
@@ -30,10 +40,6 @@ class Volume:
         if lower > upper:
             lower, upper = upper, lower
         return lower < self.top_level and upper >= self.bottom_level
-
-    # ------------------------------------------------------------------
-    # Horizontal footprint
-    # ------------------------------------------------------------------
 
     @property
     def polygon(self) -> Polygon:
@@ -45,11 +51,18 @@ class Volume:
             self._polygon = poly
         return self._polygon
 
-
-# ---------------------------------------------------------------------------
-# Elementary Sector
-# ---------------------------------------------------------------------------
-
+# ===================================================================
+# Class: ElementarySector
+# Description: Basic sector unit composed of one or more 3D volumes.
+#
+# Attributes:
+#   name    : Name of the elementary sector [str].
+#   volumes : List of 3D volumes [list[Volume]].
+#
+# Properties:
+#   bottom_level : Minimum flight level across all volumes [float].
+#   top_level    : Maximum flight level across all volumes [float].
+# ===================================================================
 @dataclass
 class ElementarySector:
     name: str
@@ -63,11 +76,16 @@ class ElementarySector:
     def top_level(self) -> float:
         return max(v.top_level for v in self.volumes)
 
-
-# ---------------------------------------------------------------------------
-# Collapsed Sector  (SPC)
-# ---------------------------------------------------------------------------
-
+# ========================================================================================
+# Class: CollapsedSector
+# Description: Defines a composite sector formed by grouping multiple elementary sectors.
+#
+# Attributes:
+#   name          : Name of the collapsed sector [str].
+#   airspace_type : Type of the collapsed airspace [str].
+#   member_names  : Identifiers of constituent elementary sectors [list[str]].
+#   description   : Additional description [str].
+# ========================================================================================
 @dataclass
 class CollapsedSector:
     name: str
@@ -75,11 +93,19 @@ class CollapsedSector:
     member_names: list[str] = field(default_factory=list)
     description: str = ""
 
-
-# ---------------------------------------------------------------------------
-# Operational Sector  (resolved, ready for geometry queries)
-# ---------------------------------------------------------------------------
-
+# ===================================================================================================================
+# Class: OperationalSector
+# Description: Sector ready for geometric analysis, combining constituent volumes and calculating merged footprints.
+#
+# Attributes:
+#   name                    : Name of the operational sector [str].
+#   volumes                 : Combined list of 3D volumes forming the sector [list[Volume]].
+#   is_collapsed            : Flag indicating if the sector is a collapsed structure [bool].
+#   elementary_sector_names : Names of elementary sectors comprising this unit [list[str]].
+#
+# Properties:
+#   footprint               : 2D Shapely geometry formed by combining volume polygons [BaseGeometry].
+# ===================================================================================================================
 @dataclass
 class OperationalSector:
     name: str
@@ -95,22 +121,40 @@ class OperationalSector:
             self._footprint = unary_union([volume.polygon for volume in self.volumes])
         return self._footprint
 
-
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-
+# =======================================================================================
+# Class: Configuration
+# Description: Maps an active group of sectors assigned to an Area Control Center (ACC).
+#
+# Attributes:
+#   acc_name     : Name of the Area Control Center [str].
+#   name         : Name of the configuration scheme [str].
+#   sector_names : List of active sector names under this configuration [list[str]].
+# =======================================================================================
 @dataclass
 class Configuration:
     acc_name: str
     name: str
     sector_names: list[str] = field(default_factory=list)
 
-
-# ---------------------------------------------------------------------------
-# Opening Period  (one COS record)
-# ---------------------------------------------------------------------------
-
+# ========================================================================================================
+# Class: OpeningPeriod
+# Description: Operational time window during which a specific sector configuration is active for an ACC.
+#
+# Attributes:
+#   day                : Date of operation [date].
+#   acc_name           : Name of the Area Control Center [str].
+#   configuration_name : Name of the active sector configuration [str].
+#   start_time         : Interval start time [time].
+#   end_time           : Interval end time [time].
+#   origin             : Data source [str].
+#
+# Properties:
+#   start              : Derived starting datetime [datetime].
+#   end                : Derived ending datetime, accounting for overnight spans [datetime].
+#
+# Methods:
+#   contains           : Checks if a specific datetime falls within the opening period [bool].
+# ========================================================================================================
 @dataclass
 class OpeningPeriod:
     day: date
@@ -119,10 +163,6 @@ class OpeningPeriod:
     start_time: time
     end_time: time
     origin: str = ""
-
-    # ------------------------------------------------------------------
-    # Derived datetime helpers
-    # ------------------------------------------------------------------
 
     @property
     def start(self) -> datetime:
@@ -138,11 +178,27 @@ class OpeningPeriod:
     def contains(self, moment: datetime) -> bool:
         return self.start <= moment < self.end
 
-
-# ---------------------------------------------------------------------------
-# Airspace  (top-level container)
-# ---------------------------------------------------------------------------
-
+# ==================================================================================================================================
+# Class: Airspace
+# Description: High-level container and query engine for all airspace structures, managing sector resolutions, configurations, 
+#              and time-based active sector lookups.
+#
+# Attributes:
+#   elementary_sectors           : Lookup table mapping names to ElementarySector instances [dict[str, ElementarySector]].
+#   collapsed_sectors            : Lookup table mapping names to CollapsedSector instances [dict[str, CollapsedSector]].
+#   configurations               : Lookup table mapping (ACC, config_name) to Configuration [dict[tuple[str, str], Configuration]].
+#   opening_periods              : Chronological list of opening schedule records [list[OpeningPeriod]].
+#   unresolved_names             : Unresolved sector identifiers requiring post-processing [list[str]].
+#
+# Methods:
+#   elementary_sectors_of        : Resolves a sector name into its underlying elementary sectors [list[ElementarySector]].
+#   operational_sector           : Builds an OperationalSector instance for geometry queries [OperationalSector | None].
+#   active_configuration         : Retrieves the active configuration for an ACC at a specific moment [Configuration | None].
+#   active_sectors               : Returns active OperationalSector instances at a given moment [list[OperationalSector]].
+#   active_sector_names          : Returns names of active sectors at a given moment [list[str]].
+#   active_intervals_for_sector  : Calculates and merges active time intervals for a sector [list[tuple[datetime, datetime]]].
+#   active_sector_names_between  : Returns unique active sector names within a time window [list[str]].
+# ==================================================================================================================================
 @dataclass
 class Airspace:
     elementary_sectors: dict[str, ElementarySector] = field(default_factory=dict)
@@ -150,10 +206,6 @@ class Airspace:
     configurations: dict[tuple[str, str], Configuration] = field(default_factory=dict)
     opening_periods: list[OpeningPeriod] = field(default_factory=list)
     unresolved_names: list[str] = field(default_factory=list)
-
-    # ------------------------------------------------------------------
-    # Sector resolution
-    # ------------------------------------------------------------------
 
     def elementary_sectors_of(self, name: str) -> list[ElementarySector]:
         return self._resolve_elementary(name, visited=set())
@@ -194,10 +246,6 @@ class Airspace:
             is_collapsed=name in self.collapsed_sectors,
             elementary_sector_names=es_names,
         )
-
-    # ------------------------------------------------------------------
-    # Configuration / opening-scheme queries
-    # ------------------------------------------------------------------
 
     def active_configuration(self, acc_name: str, moment: datetime) -> Configuration | None:
         for period in self.opening_periods:

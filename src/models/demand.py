@@ -15,7 +15,6 @@ from datetime import datetime
 # Properties:
 #   overloaded   : True if demand exceeds capacity; False if capacity is None [bool].
 # ==========================================================================================================
-
 @dataclass
 class Demand:
     sector_name: str
