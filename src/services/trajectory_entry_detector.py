@@ -2,7 +2,10 @@ from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime
 
-from shapely.geometry import GeometryCollection, LineString, MultiLineString
+import numpy as np
+from shapely import linestrings
+from shapely.geometry import GeometryCollection, LineString, MultiLineString, box
+from shapely.strtree import STRtree
 from shapely.prepared import prep
 
 from src.models.entry import Entry
@@ -42,6 +45,48 @@ class _PreparedSector:
             self.bottom = 0.0
             self.top = 0.0
             self.bbox = (0.0, 0.0, 0.0, 0.0)
+
+
+class _SectorSpatialIndex:
+    def __init__(self, sectors: dict[str, _PreparedSector]):
+        self.names: list[str] = []
+        envelopes = []
+
+        for name, sector in sectors.items():
+            if not sector.volumes:
+                continue
+            self.names.append(name)
+            envelopes.append(box(*sector.bbox))
+
+        self.tree = STRtree(envelopes) if envelopes else None
+
+    def query_all(self, trajectories) -> tuple[list[LineString], list[list[str]]]:
+        coordinates = []
+
+        for trajectory in trajectories:
+            for segment in trajectory.segments:
+                coordinates.append(
+                    (
+                        (segment.lon_begin, segment.lat_begin),
+                        (segment.lon_end, segment.lat_end),
+                    )
+                )
+
+        if not coordinates:
+            return [], []
+
+        # Create all LineStrings in one vectorized Shapely call.
+        lines = linestrings(np.asarray(coordinates, dtype=np.float64))
+        candidates: list[list[str]] = [[] for _ in range(len(coordinates))]
+
+        if self.tree is not None:
+            pairs = self.tree.query(lines)
+            for segment_index, sector_index in zip(pairs[0], pairs[1]):
+                candidates[int(segment_index)].append(
+                    self.names[int(sector_index)]
+                )
+
+        return list(lines), candidates
 
 
 class _ActiveSectorSchedule:
@@ -127,35 +172,33 @@ class _ActiveSectorSchedule:
                 self.slice_ends.append(next_moment)
                 self.slice_sectors.append(frozenset(active))
 
-    def active_between(self, start: datetime, end: datetime) -> set[str]:
+    def active_between(self, start: datetime, end: datetime) -> frozenset[str] | set[str]:
         if end < start:
             start, end = end, start
 
+        if not self.slice_starts:
+            return frozenset()
+
         if start == end:
-            if not self.slice_starts:
-                return set()
-
             index = bisect_right(self.slice_starts, start) - 1
-            if (
-                index >= 0
-                and start < self.slice_ends[index]
-            ):
-                return set(self.slice_sectors[index])
-            return set()
-
-        if not self.slice_ends:
-            return set()
+            if index >= 0 and start < self.slice_ends[index]:
+                return self.slice_sectors[index]
+            return frozenset()
 
         index = bisect_right(self.slice_ends, start)
-        result: set[str] = set()
+        if index >= len(self.slice_starts) or self.slice_starts[index] >= end:
+            return frozenset()
 
-        while (
-            index < len(self.slice_starts)
-            and self.slice_starts[index] < end
+        if (
+            index + 1 >= len(self.slice_starts)
+            or self.slice_starts[index + 1] >= end
         ):
+            return self.slice_sectors[index]
+
+        result: set[str] = set()
+        while index < len(self.slice_starts) and self.slice_starts[index] < end:
             result.update(self.slice_sectors[index])
             index += 1
-
         return result
 
     def is_active(self, sector_name: str, moment: datetime) -> bool:
@@ -468,6 +511,8 @@ def detect_entries(
             prepared_sectors[name] = _PreparedSector(sector)
 
     schedule = _ActiveSectorSchedule(airspace, set(prepared_sectors))
+    spatial_index = _SectorSpatialIndex(prepared_sectors)
+    segment_lines, spatial_candidates = spatial_index.query_all(trajectories)
 
     OUTSIDE = 0
     IGNORED = 1
@@ -476,24 +521,43 @@ def detect_entries(
 
     entries: list[Entry] = []
 
+    segment_index = 0
+
     for trajectory in trajectories:
+        # Store only sectors whose state is not OUTSIDE.
         states: dict[str, int] = {}
         pending_entries: dict[str, dict] = {}
 
+        # Sectors evaluated on the previous segment. This lets us distinguish
+        # between a trajectory that was already inside a sector and one that
+        # reaches the boundary exactly at the shared waypoint.
+        checked_in_previous_segment: set[str] = set()
+
         for segment in trajectory.segments:
+            line = segment_lines[segment_index]
+            candidate_names = spatial_candidates[segment_index]
+            segment_index += 1
+
             segment_start = datetime.combine(segment.date_begin, segment.time_begin)
             segment_end = datetime.combine(segment.date_end, segment.time_end)
+            active_sectors = schedule.active_between(segment_start, segment_end)
 
-            sectors_to_check = schedule.active_between(segment_start, segment_end)
-
-            # A tracked/ignored sector must continue to be checked even after
-            # it has been deactivated, until the aircraft physically leaves it.
-            for name, state in states.items():
-                if state != OUTSIDE:
-                    sectors_to_check.add(name)
+            # Only spatial candidates that are active can create a new entry.
+            # Existing TRACKED/IGNORED states are always followed until exit.
+            sectors_to_check = [
+                name for name in candidate_names if name in active_sectors
+            ]
+            if states:
+                seen = set(sectors_to_check)
+                sectors_to_check.extend(
+                    name for name in states if name not in seen
+                )
 
             if not sectors_to_check:
+                checked_in_previous_segment = set()
                 continue
+
+            checked_in_this_segment: set[str] = set()
 
             x0 = segment.lon_begin
             y0 = segment.lat_begin
@@ -502,18 +566,28 @@ def detect_entries(
             dx = x1 - x0
             dy = y1 - y0
             length_squared = dx * dx + dy * dy
+
+            if length_squared == 0:
+                # No horizontal movement means this segment gives no new
+                # lateral-boundary information. Keep the current state and the
+                # previous-segment knowledge unchanged.
+                continue
+
             line_bbox = (
                 min(x0, x1),
                 min(y0, y1),
                 max(x0, x1),
                 max(y0, y1),
             )
-            line = LineString([(x0, y0), (x1, y1)])
+            segment_duration = segment_end - segment_start
 
             for sector_name in sectors_to_check:
                 sector = prepared_sectors.get(sector_name)
                 if sector is None:
                     continue
+
+                was_checked_before = sector_name in checked_in_previous_segment
+                checked_in_this_segment.add(sector_name)
 
                 intervals = _segment_sector_intervals(
                     segment,
@@ -540,12 +614,12 @@ def detect_entries(
                                 pending["last_inside_time"],
                             )
 
-                    states[sector_name] = OUTSIDE
+                    states.pop(sector_name, None)
                     continue
 
                 for u_entry, u_exit in intervals:
-                    interval_entry = _segment_time(segment, u_entry)
-                    interval_exit = _segment_time(segment, u_exit)
+                    interval_entry = segment_start + segment_duration * u_entry
+                    interval_exit = segment_start + segment_duration * u_exit
 
                     starts_inside = u_entry <= tolerance
                     exits_here = u_exit < 1.0 - tolerance
@@ -585,7 +659,12 @@ def detect_entries(
                             continue
                         state = OUTSIDE
 
-                    if starts_inside:
+                    # If the current segment starts on/in the sector, only
+                    # treat it as "already inside" when we do not know what
+                    # happened on the previous segment. If the previous segment
+                    # was checked and ended outside exactly on the boundary,
+                    # this is a real entry at the shared waypoint (u = 0).
+                    if starts_inside and not was_checked_before:
                         state = OUTSIDE if exits_here else IGNORED
                         continue
 
@@ -616,7 +695,12 @@ def detect_entries(
                         }
                         state = TRACKED
 
-                states[sector_name] = state
+                if state == OUTSIDE:
+                    states.pop(sector_name, None)
+                else:
+                    states[sector_name] = state
+
+            checked_in_previous_segment = checked_in_this_segment
 
     entries = _merge_entries(entries, reentry_time_seconds)
 

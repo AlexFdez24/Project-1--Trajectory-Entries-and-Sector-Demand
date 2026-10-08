@@ -1,26 +1,44 @@
-from datetime import datetime
+from datetime import date, time
 from pathlib import Path
+from typing import Iterator
 
-from src.models.trajectory import (Trajectory, TrajectorySegment)
+from src.models.trajectory import Trajectory, TrajectorySegment
 
-def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
+
+def _parse_time(value: str) -> time:
+    return time(
+        int(value[0:2]),
+        int(value[2:4]),
+        int(value[4:6]),
+    )
+
+
+def _parse_date(value: str) -> date:
+    year = int(value[0:2])
+    year += 2000 if year <= 68 else 1900
+
+    return date(
+        year,
+        int(value[2:4]),
+        int(value[4:6]),
+    )
+
+
+def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
     file_path = Path(file_path)
 
     if not file_path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    segments = []
+    time_cache: dict[str, time] = {}
+    date_cache: dict[str, date] = {}
 
     with file_path.open("r", encoding="utf-8", errors="replace") as file:
-
         for line_number, line in enumerate(file, start=1):
-
-            line = line.strip()
-
-            if not line:
-                continue
-
             fields = line.split()
+
+            if not fields:
+                continue
 
             if len(fields) != 20:
                 raise ValueError(
@@ -29,19 +47,44 @@ def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
                 )
 
             try:
-                segment = TrajectorySegment(
+                time_begin_value = fields[4]
+                time_end_value = fields[5]
+                date_begin_value = fields[10]
+                date_end_value = fields[11]
+
+                time_begin = time_cache.get(time_begin_value)
+                if time_begin is None:
+                    time_begin = _parse_time(time_begin_value)
+                    time_cache[time_begin_value] = time_begin
+
+                time_end = time_cache.get(time_end_value)
+                if time_end is None:
+                    time_end = _parse_time(time_end_value)
+                    time_cache[time_end_value] = time_end
+
+                date_begin = date_cache.get(date_begin_value)
+                if date_begin is None:
+                    date_begin = _parse_date(date_begin_value)
+                    date_cache[date_begin_value] = date_begin
+
+                date_end = date_cache.get(date_end_value)
+                if date_end is None:
+                    date_end = _parse_date(date_end_value)
+                    date_cache[date_end_value] = date_end
+
+                yield TrajectorySegment(
                     segment_identifier=fields[0],
                     origin=fields[1],
                     destination=fields[2],
                     aircraft_type=fields[3],
-                    time_begin=datetime.strptime(fields[4], "%H%M%S").time(),
-                    time_end=datetime.strptime(fields[5], "%H%M%S").time(),
+                    time_begin=time_begin,
+                    time_end=time_end,
                     fl_begin=int(fields[6]),
                     fl_end=int(fields[7]),
                     status=int(fields[8]),
                     call_sign=fields[9],
-                    date_begin=datetime.strptime(fields[10], "%y%m%d").date(),
-                    date_end=datetime.strptime(fields[11], "%y%m%d").date(),
+                    date_begin=date_begin,
+                    date_end=date_end,
                     lat_begin=float(fields[12]),
                     lon_begin=float(fields[13]),
                     lat_end=float(fields[14]),
@@ -51,37 +94,32 @@ def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
                     segment_length=float(fields[18]),
                     segment_parity_colour=int(fields[19]),
                 )
-
-            except ValueError as error:
+            except (ValueError, IndexError) as error:
                 raise ValueError(
-                    f"Invalid SO6 data at line "
-                    f"{line_number}: {line}"
+                    f"Invalid SO6 data at line {line_number}: {line.rstrip()}"
                 ) from error
 
-            segments.append(segment)
 
-    return segments
+def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
+    return list(_iter_so6_segments(file_path))
 
 
 def parse_so6(file_path: str | Path) -> list[Trajectory]:
-    segments = parse_so6_segments(file_path)
+    trajectories_by_id: dict[int, Trajectory] = {}
 
-    trajectories_by_id = {}
-
-    for segment in segments:
-
+    for segment in _iter_so6_segments(file_path):
         flight_id = segment.flight_identifier
+        trajectory = trajectories_by_id.get(flight_id)
 
-        if flight_id not in trajectories_by_id:
-            trajectories_by_id[flight_id] = Trajectory(flight_identifier=flight_id)
+        if trajectory is None:
+            trajectory = Trajectory(flight_identifier=flight_id)
+            trajectories_by_id[flight_id] = trajectory
 
-        trajectories_by_id[flight_id].segments.append(segment)
+        trajectory.segments.append(segment)
 
     trajectories = list(trajectories_by_id.values())
 
     for trajectory in trajectories:
-        trajectory.segments.sort(
-            key=lambda segment: segment.sequence
-        )
+        trajectory.segments.sort(key=lambda segment: segment.sequence)
 
     return trajectories
