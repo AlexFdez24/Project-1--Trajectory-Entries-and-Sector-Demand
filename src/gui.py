@@ -4,7 +4,7 @@ from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
 from PySide6.QtCore import QThread
 from PySide6.QtCore import QDate, QPointF, QRectF, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -72,6 +74,25 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+class StatusColourSelectionDelegate(QStyledItemDelegate):
+    """Keep each item's foreground colour when its table row is selected."""
+
+    def paint(self, painter, option, index) -> None:
+        option = option.__class__(option)
+        if option.state & QStyle.StateFlag.State_Selected:
+            foreground = index.data(Qt.ItemDataRole.ForegroundRole)
+            if foreground is not None:
+                option.palette.setBrush(
+                    QPalette.ColorRole.HighlightedText, QBrush(foreground)
+                )
+            else:
+                option.palette.setBrush(
+                    QPalette.ColorRole.HighlightedText,
+                    option.palette.brush(QPalette.ColorRole.Text),
+                )
+        super().paint(painter, option, index)
+
+
 class EntriesThread(QThread):
     progress = Signal(int)
 
@@ -889,6 +910,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.sector_search)
         self.sector_table = QTableWidget()
         self.sector_table.setColumnCount(3)
+        self.sector_table.setItemDelegate(StatusColourSelectionDelegate(self.sector_table))
         self.sector_table.setHorizontalHeaderLabels(["Sector", "Entries", "Capacity"])
         self.sector_table.horizontalHeaderItem(1).setToolTip(
             "Entries within the selected time window, at all flight levels."
@@ -1379,7 +1401,7 @@ class MainWindow(QMainWindow):
         self.update_selected_sector()
 
     def update_sector_status_colors(self) -> None:
-        """Update map status colours while keeping the sector table neutral."""
+        """Synchronise sector-name text colours with the map status colours."""
         statuses: dict[str, str] = {}
         start, end = self.window_bounds()
 
@@ -1410,22 +1432,29 @@ class MainWindow(QMainWindow):
             if status is not None:
                 statuses[sector_name] = status
 
-            # The table stays completely neutral: every non-selected cell is
-            # white and capacity status colours are shown only on the map.
+            # Keep the table background neutral, but mirror the map status
+            # colour in the sector name: orange for warning, red for overloaded.
             selected = bool(
                 self.sector_table.item(row, 0)
                 and self.sector_table.item(row, 0).isSelected()
             )
+            text_color = {
+                "warning": "#ea8a00",
+                "overloaded": "#b91c1c",
+            }.get(status, "#111111")
             for column in range(self.sector_table.columnCount()):
                 item = self.sector_table.item(row, column)
                 if item is None:
                     continue
-                if selected:
-                    item.setBackground(QBrush(QColor("#d7e4fa")))
-                    item.setForeground(QBrush(QColor("#111111")))
-                else:
-                    item.setBackground(QBrush(QColor("#ffffff")))
-                    item.setForeground(QBrush(QColor("#111111")))
+                item.setBackground(
+                    QBrush(QColor("#e8eef8" if selected else "#ffffff"))
+                )
+                # Apply the sector status colour to every cell in the row.
+                # Selected rows are bold, while retaining their status colour.
+                item.setForeground(QBrush(QColor(text_color)))
+                font = item.font()
+                font.setBold(selected)
+                item.setFont(font)
 
         self.sector_map.set_sector_statuses(statuses)
 
@@ -1851,16 +1880,13 @@ class MainWindow(QMainWindow):
                 background: white;
                 border: 1px solid #cbd1d8;
                 gridline-color: #edf0f2;
-                selection-background-color: #d7e4fa;
-                selection-color: #111111;
+                selection-background-color: #e8eef8;
             }
             QTableWidget::item {
                 background: white;
-                color: #111111;
             }
             QTableWidget::item:selected {
-                background: #d7e4fa;
-                color: #111111;
+                background: #e8eef8;
             }
             QHeaderView::section {
                 color: #111111;
