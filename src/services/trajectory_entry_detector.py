@@ -1,6 +1,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime
+from typing import Callable
 
 import numpy as np
 from shapely import linestrings
@@ -492,7 +493,11 @@ def detect_entries(
     sector_names: list[str] | None = None,
     minimum_time_seconds: float = 0,
     reentry_time_seconds: float = 0,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> list[Entry]:
+    if progress_callback is not None:
+        progress_callback(0)
+
     # The original implementation prepared every elementary/collapsed sector,
     # although only sectors referenced by CFG can ever become active.
     if sector_names is None:
@@ -510,9 +515,21 @@ def detect_entries(
         if sector is not None:
             prepared_sectors[name] = _PreparedSector(sector)
 
+    if progress_callback is not None:
+        progress_callback(5)
+
     schedule = _ActiveSectorSchedule(airspace, set(prepared_sectors))
     spatial_index = _SectorSpatialIndex(prepared_sectors)
     segment_lines, spatial_candidates = spatial_index.query_all(trajectories)
+    if progress_callback is not None:
+        progress_callback(15)
+
+    # Progress updates are optional and do not affect entry detection.
+    try:
+        total_trajectories = len(trajectories)
+    except TypeError:
+        total_trajectories = 0
+    last_progress = 15
 
     OUTSIDE = 0
     IGNORED = 1
@@ -523,7 +540,7 @@ def detect_entries(
 
     segment_index = 0
 
-    for trajectory in trajectories:
+    for completed, trajectory in enumerate(trajectories, start=1):
         # Store only sectors whose state is not OUTSIDE.
         states: dict[str, int] = {}
         pending_entries: dict[str, dict] = {}
@@ -533,7 +550,20 @@ def detect_entries(
         # reaches the boundary exactly at the shared waypoint.
         checked_in_previous_segment: set[str] = set()
 
+        # True until the first segment with horizontal movement: while it is
+        # True the aircraft is at its departure point, so being inside a
+        # sector there means a departure, not an aircraft that was already
+        # flying inside the sector before it opened.
+        departure_phase = True
+
         for segment in trajectory.segments:
+            is_departure_segment = departure_phase
+            if (
+                segment.lon_begin != segment.lon_end
+                or segment.lat_begin != segment.lat_end
+            ):
+                departure_phase = False
+
             line = segment_lines[segment_index]
             candidate_names = spatial_candidates[segment_index]
             segment_index += 1
@@ -664,7 +694,14 @@ def detect_entries(
                     # happened on the previous segment. If the previous segment
                     # was checked and ended outside exactly on the boundary,
                     # this is a real entry at the shared waypoint (u = 0).
-                    if starts_inside and not was_checked_before:
+                    # Exception: on the departure segment the aircraft has
+                    # just taken off inside the sector, so it is a new entry
+                    # (handled below like any other entry).
+                    if (
+                        starts_inside
+                        and not was_checked_before
+                        and not is_departure_segment
+                    ):
                         state = OUTSIDE if exits_here else IGNORED
                         continue
 
@@ -702,10 +739,33 @@ def detect_entries(
 
             checked_in_previous_segment = checked_in_this_segment
 
+        # The trajectory ends while still inside one or more sectors (typically
+        # an arrival that lands inside a sector whose lower limit is the
+        # ground). The entry is valid, so close it at the last point inside.
+        for sector_name, pending in pending_entries.items():
+            _close_pending_entry(
+                entries,
+                pending,
+                sector_name,
+                pending["last_inside_time"],
+            )
+
+        if progress_callback is not None and total_trajectories:
+            percentage = 15 + 80 * completed // total_trajectories
+            if percentage > last_progress:
+                progress_callback(percentage)
+                last_progress = percentage
+
+    if progress_callback is not None:
+        progress_callback(97)
+
     entries = _merge_entries(entries, reentry_time_seconds)
 
-    return [
+    result = [
         entry
         for entry in entries
         if entry.duration_seconds >= minimum_time_seconds
     ]
+    if progress_callback is not None:
+        progress_callback(100)
+    return result

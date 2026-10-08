@@ -17,6 +17,53 @@ ActiveIntervals = Mapping[str, list[tuple[datetime, datetime]]]
 CAPACITY_REFERENCE_MINUTES = 60
 
 
+class EntryWindowIndex:
+    """Index detector output for fast GUI queries without recalculating entries."""
+
+    def __init__(self, entries: Iterable[Entry]) -> None:
+        groups: dict[str, list[Entry]] = defaultdict(list)
+        self._all_times: list[datetime] = []
+        for entry in entries:
+            groups[entry.sector_name].append(entry)
+            self._all_times.append(entry.entry_time)
+        self._all_times.sort()
+        self._entries: dict[str, list[Entry]] = {}
+        self._times: dict[str, list[datetime]] = {}
+        for name, sector_entries in groups.items():
+            sector_entries.sort(key=lambda e: (e.entry_time, e.flight_identifier))
+            self._entries[name] = sector_entries
+            self._times[name] = [e.entry_time for e in sector_entries]
+
+    def count(self, sector: str, start: datetime, end: datetime) -> int:
+        """Number of entries whose entry_time belongs to [start, end)."""
+        times = self._times.get(sector, ())
+        return bisect_left(times, end) - bisect_left(times, start)
+
+    def for_sector(self, sector: str, start: datetime, end: datetime) -> list[Entry]:
+        """Entries in [start, end), sorted chronologically."""
+        times = self._times.get(sector, ())
+        return self._entries.get(sector, [])[bisect_left(times, start):bisect_left(times, end)]
+
+    def demand_for_window(
+        self,
+        sector: str,
+        start: datetime,
+        end: datetime,
+        hourly_capacity: float,
+    ) -> Demand:
+        """Demand for one selected GUI window, following calculate_demand's rules."""
+        minutes = (end - start).total_seconds() / 60
+        if minutes <= 0:
+            raise ValueError("The time window must be greater than zero")
+        return Demand(
+            sector_name=sector,
+            window_start=start,
+            window_end=end,
+            demand=self.count(sector, start, end),
+            capacity=scaled_capacity(hourly_capacity, minutes),
+        )
+
+
 # ---------------------------------------------------------------------------
 # Opening scheme helper
 # ---------------------------------------------------------------------------

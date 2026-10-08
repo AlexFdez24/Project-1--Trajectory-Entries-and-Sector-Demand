@@ -380,11 +380,13 @@ class TestDetectEntries:
         assert result == []
 
 
-    def test_aircraft_already_inside_is_ignored(
+    def test_departure_inside_sector_is_counted(
         self,
         airspace,
     ):
-
+        # The trajectory starts (departs) inside the sector and ends inside it:
+        # it is a departure (entry at the first point) and an arrival
+        # (exit at the last point).
         seg = _seg(
             lon_begin=3.0,
             lat_begin=3.0,
@@ -392,12 +394,8 @@ class TestDetectEntries:
             lon_end=4.0,
             lat_end=4.0,
             fl_end=100.0,
-            t_begin=time(
-                9, 0
-            ),
-            t_end=time(
-                9, 10
-            ),
+            t_begin=time(9, 0),
+            t_end=time(9, 10),
         )
 
         result = detect_entries(
@@ -405,14 +403,19 @@ class TestDetectEntries:
             airspace,
         )
 
-        assert result == []
+        assert len(result) == 1
+        entry = result[0]
+        assert entry.sector_name == "ES_1"
+        assert entry.entry_time == datetime(2014, 2, 6, 9, 0)
+        assert entry.exit_time == datetime(2014, 2, 6, 9, 10)
+        assert entry.duration_seconds == pytest.approx(600.0)
 
 
-    def test_exit_without_entry_is_ignored(
+    def test_departure_inside_sector_then_exit(
         self,
         airspace,
     ):
-
+        # Departs inside the sector and leaves it at lon = 0 (u = 0.5).
         seg = _seg(
             lon_begin=5.0,
             lat_begin=5.0,
@@ -420,12 +423,8 @@ class TestDetectEntries:
             lon_end=-5.0,
             lat_end=5.0,
             fl_end=100.0,
-            t_begin=time(
-                9, 0
-            ),
-            t_end=time(
-                9, 10
-            ),
+            t_begin=time(9, 0),
+            t_end=time(9, 10),
         )
 
         result = detect_entries(
@@ -433,7 +432,12 @@ class TestDetectEntries:
             airspace,
         )
 
-        assert result == []
+        assert len(result) == 1
+        entry = result[0]
+        assert entry.sector_name == "ES_1"
+        assert entry.entry_time == datetime(2014, 2, 6, 9, 0)
+        assert entry.exit_time == datetime(2014, 2, 6, 9, 5)
+        assert entry.duration_seconds == pytest.approx(300.0)
 
 
     def test_full_crossing_detects_entry_and_exit(
@@ -564,11 +568,12 @@ class TestDetectEntries:
         )
 
 
-    def test_incomplete_entry_without_exit_not_returned(
+    def test_arrival_inside_sector_is_closed_at_last_point(
         self,
         airspace,
     ):
-
+        # Enters at lon = 0 (u = 0.5) and the trajectory ends inside the
+        # sector (arrival): the entry is closed at the last point.
         seg = _seg(
             lon_begin=-5.0,
             lat_begin=5.0,
@@ -576,12 +581,8 @@ class TestDetectEntries:
             lon_end=5.0,
             lat_end=5.0,
             fl_end=100.0,
-            t_begin=time(
-                9, 0
-            ),
-            t_end=time(
-                9, 10
-            ),
+            t_begin=time(9, 0),
+            t_end=time(9, 10),
         )
 
         result = detect_entries(
@@ -589,7 +590,12 @@ class TestDetectEntries:
             airspace,
         )
 
-        assert result == []
+        assert len(result) == 1
+        entry = result[0]
+        assert entry.sector_name == "ES_1"
+        assert entry.entry_time == datetime(2014, 2, 6, 9, 5)
+        assert entry.exit_time == datetime(2014, 2, 6, 9, 10)
+        assert entry.duration_seconds == pytest.approx(300.0)
 
 
     def test_wrong_flight_level_no_entry(

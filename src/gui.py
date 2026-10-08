@@ -1,7 +1,9 @@
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
-from PySide6.QtCore import QDate, QPointF, QRectF, QUrl, Signal, Qt
+from PySide6.QtCore import QThread
+from PySide6.QtCore import QDate, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QSlider,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -37,6 +40,9 @@ from PySide6.QtWidgets import (
 )
 from shapely.ops import unary_union
 from src.services.airspace_builder import build_airspace
+from src.services.demand_calculator import EntryWindowIndex
+from src.services.entry_exporter import export_entries_csv
+from src.services.trajectory_entry_detector import detect_entries
 from src.parsers.accs_parser import parse_accs
 from src.parsers.are_parser import parse_are
 from src.parsers.cfg_parser import parse_cfg
@@ -65,6 +71,38 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+class EntriesThread(QThread):
+    progress = Signal(int)
+
+    def __init__(
+        self, trajectories, airspace,
+        minimum_time_seconds: int, reentry_time_seconds: int, parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.trajectories = trajectories
+        self.airspace = airspace
+        self.minimum_time_seconds = minimum_time_seconds
+        self.reentry_time_seconds = reentry_time_seconds
+        self.result: list | None = None
+        self.error_message: str | None = None
+
+    @property
+    def parameters(self) -> tuple[int, int]:
+        return self.minimum_time_seconds, self.reentry_time_seconds
+
+    def run(self) -> None:
+        try:
+            self.result = detect_entries(
+                self.trajectories,
+                self.airspace,
+                minimum_time_seconds=self.minimum_time_seconds,
+                reentry_time_seconds=self.reentry_time_seconds,
+                progress_callback=self.progress.emit,
+            )
+        except Exception as error:
+            self.error_message = str(error)
+
+
 class SectorPolygonItem(QGraphicsPolygonItem):
     def __init__(self, sector_name: str, polygon: QPolygonF, callback) -> None:
         super().__init__(polygon)
@@ -403,6 +441,16 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.airspace = None
         self.trajectories = []
+        self.entries = []
+        self.entry_index: EntryWindowIndex | None = None
+        self.entry_thread: EntriesThread | None = None
+        self._data_ready = False
+        self.entry_delay_timer = QTimer(self)
+        self.entry_delay_timer.setSingleShot(True)
+        self.entry_delay_timer.setInterval(350)
+        self.entry_delay_timer.timeout.connect(self.start_entry_calculation)
+        self.trajectory_bounds: tuple[datetime, datetime] | None = None
+        self.current_sector_name: str | None = None
         self.capacities = []
         self.capacity_by_sector: dict[str, int] = {}
         self.file_paths: dict[str, Path] = {}
@@ -410,7 +458,7 @@ class MainWindow(QMainWindow):
         self.file_requirement_labels: dict[str, QLabel] = {}
         self.browse_buttons: dict[str, QPushButton] = {}
         self.setWindowTitle("Trajectory, Entries and Sector Demand")
-        self.resize(1350, 800)
+        self.resize(1500, 940)
         self.build_ui()
         self.apply_style()
         self.show_files_page()
@@ -433,8 +481,10 @@ class MainWindow(QMainWindow):
         # Files is deliberately the first page in the workflow.
         self.files_page = self.create_files_page()
         self.overview_page = self.create_overview_page()
+        self.entries_page = self.create_entries_page()
         self.pages.addWidget(self.files_page)
         self.pages.addWidget(self.overview_page)
+        self.pages.addWidget(self.entries_page)
         layout.addWidget(self.pages)
     def create_top_nav(self) -> QFrame:
         nav = QFrame()
@@ -448,15 +498,20 @@ class MainWindow(QMainWindow):
         self.overview_button = QPushButton("Overview")
         self.overview_button.setObjectName("navButton")
         self.overview_button.setCheckable(True)
+        self.entries_button = QPushButton("Entry details")
+        self.entries_button.setObjectName("navButton")
+        self.entries_button.setCheckable(True)
         group = QButtonGroup(self)
         group.setExclusive(True)
         group.addButton(self.files_button)
         group.addButton(self.overview_button)
+        group.addButton(self.entries_button)
         self.files_button.clicked.connect(self.show_files_page)
         self.overview_button.clicked.connect(self.show_overview_page)
-        # Files appears before Overview.
+        self.entries_button.clicked.connect(self.show_entries_page)
         layout.addWidget(self.files_button)
         layout.addWidget(self.overview_button)
+        layout.addWidget(self.entries_button)
         layout.addStretch()
         return nav
     def show_files_page(self) -> None:
@@ -465,6 +520,11 @@ class MainWindow(QMainWindow):
     def show_overview_page(self) -> None:
         self.pages.setCurrentWidget(self.overview_page)
         self.overview_button.setChecked(True)
+
+    def show_entries_page(self) -> None:
+        self.pages.setCurrentWidget(self.entries_page)
+        self.entries_button.setChecked(True)
+
     def create_files_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -634,11 +694,15 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(12)
         controls = QFrame()
         controls.setObjectName("controls")
-        controls_layout = QHBoxLayout(controls)
-        controls_layout.setContentsMargins(18, 12, 18, 12)
+        controls_container = QVBoxLayout(controls)
+        controls_container.setContentsMargins(18, 10, 18, 10)
+        controls_container.setSpacing(7)
+        controls_layout = QHBoxLayout()
         controls_layout.addWidget(QLabel("Date"))
         self.date_input = QDateEdit()
         self.date_input.setCalendarPopup(True)
+        self.date_input.setDisplayFormat("dd/MM/yyyy")
+        self.date_input.setMinimumWidth(125)
         self.date_input.setDate(QDate.currentDate())
         self.date_input.dateChanged.connect(self.refresh_active_sectors)
         controls_layout.addWidget(self.date_input)
@@ -648,6 +712,8 @@ class MainWindow(QMainWindow):
         self.window_input.setRange(1, 180)
         self.window_input.setValue(60)
         self.window_input.setSuffix(" min")
+        self.window_input.valueChanged.connect(self.refresh_entry_counts)
+        self.window_input.setToolTip("Count entries whose entry time is in [time, time + window).")
         controls_layout.addWidget(self.window_input)
         controls_layout.addSpacing(12)
         controls_layout.addWidget(QLabel("Step"))
@@ -680,13 +746,57 @@ class MainWindow(QMainWindow):
         self.airspace_status = QLabel("Data not loaded")
         self.airspace_status.setObjectName("status")
         controls_layout.addWidget(self.airspace_status)
+        controls_container.addLayout(controls_layout)
+
+        parameters_layout = QHBoxLayout()
+        parameters_layout.setSpacing(10)
+        parameters_layout.addWidget(QLabel("Minimum time in sector"))
+        self.minimum_time_input = QSpinBox()
+        self.minimum_time_input.setRange(0, 3600)
+        self.minimum_time_input.setValue(0)
+        self.minimum_time_input.setSuffix(" s")
+        self.minimum_time_input.setMinimumWidth(95)
+        self.minimum_time_input.setToolTip(
+            "Minimum duration inside a sector to register an entry."
+        )
+        self.minimum_time_input.valueChanged.connect(self.entry_parameters_changed)
+        parameters_layout.addWidget(self.minimum_time_input)
+        parameters_layout.addSpacing(15)
+        parameters_layout.addWidget(QLabel("Reentry time"))
+        self.reentry_time_input = QSpinBox()
+        self.reentry_time_input.setRange(0, 3600)
+        self.reentry_time_input.setValue(60)
+        self.reentry_time_input.setSuffix(" s")
+        self.reentry_time_input.setMinimumWidth(95)
+        self.reentry_time_input.setToolTip(
+            "Reentries separated by less than this time are merged."
+        )
+        self.reentry_time_input.valueChanged.connect(self.entry_parameters_changed)
+        parameters_layout.addWidget(self.reentry_time_input)
+        parameters_layout.addSpacing(15)
+        self.entry_calculation_status = QLabel("Load data to calculate entries")
+        self.entry_calculation_status.setObjectName("hint")
+        parameters_layout.addWidget(self.entry_calculation_status)
+        self.entry_progress = QProgressBar()
+        self.entry_progress.setObjectName("entryProgressBar")
+        self.entry_progress.setRange(0, 100)
+        self.entry_progress.setValue(0)
+        self.entry_progress.setFormat("%p%")
+        self.entry_progress.setTextVisible(True)
+        self.entry_progress.setFixedSize(180, 19)
+        self.entry_progress.hide()
+        parameters_layout.addWidget(self.entry_progress)
+        parameters_layout.addStretch()
+        controls_container.addLayout(parameters_layout)
         main_layout.addWidget(controls)
-        content = QHBoxLayout()
-        content.setSpacing(12)
+        content = QSplitter(Qt.Orientation.Horizontal)
+        content.setChildrenCollapsible(False)
+        content.setHandleWidth(8)
         left_panel = QFrame()
         left_panel.setObjectName("panel")
-        left_panel.setFixedWidth(330)
+        left_panel.setMinimumWidth(310)
         left_layout = QVBoxLayout(left_panel)
+        left_layout.setSpacing(12)
         sector_title = QLabel("Sectors")
         sector_title.setObjectName("sectionTitle")
         left_layout.addWidget(sector_title)
@@ -697,19 +807,31 @@ class MainWindow(QMainWindow):
         self.sector_table = QTableWidget()
         self.sector_table.setColumnCount(3)
         self.sector_table.setHorizontalHeaderLabels(["Sector", "Entries", "Capacity"])
-        self.sector_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.sector_table.horizontalHeaderItem(1).setToolTip(
+            "Entries within the selected time window, at all flight levels."
+        )
+        self.sector_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.sector_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.sector_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.sector_table.verticalHeader().setVisible(False)
+        self.sector_table.setAlternatingRowColors(True)
+        self.sector_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sector_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.sector_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.sector_table.itemSelectionChanged.connect(self.update_selected_sector)
-        left_layout.addWidget(self.sector_table)
-        self.selected_sector = QLabel("No sector selected")
+        left_layout.addWidget(self.sector_table, 1)
+
+        self.selected_sector = QLabel("Select a sector")
         self.selected_sector.setObjectName("selectedSector")
         left_layout.addWidget(self.selected_sector)
         self.sector_info = QLabel("Entries: -\nCapacity: -\nCapacity used: -")
         self.sector_info.setObjectName("sectorInfo")
         left_layout.addWidget(self.sector_info)
+        details_button = QPushButton("View entry details  →")
+        details_button.clicked.connect(self.show_entries_page)
+        left_layout.addWidget(details_button)
         content.addWidget(left_panel)
+
         map_panel = QFrame()
         map_panel.setObjectName("mapPanel")
         map_layout = QVBoxLayout(map_panel)
@@ -754,8 +876,12 @@ class MainWindow(QMainWindow):
         zoom_in_button.clicked.connect(self.sector_map.zoom_in)
         fit_button.clicked.connect(self.sector_map.fit_to_sectors)
         map_layout.addWidget(self.sector_map, 1)
-        content.addWidget(map_panel, 1)
-        main_layout.addLayout(content, 1)
+        map_panel.setMinimumHeight(250)
+        content.addWidget(map_panel)
+        content.setStretchFactor(0, 0)
+        content.setStretchFactor(1, 1)
+        content.setSizes([350, 1060])
+        main_layout.addWidget(content, 1)
         timeline = QFrame()
         timeline.setObjectName("controls")
         timeline_layout = QHBoxLayout(timeline)
@@ -778,7 +904,72 @@ class MainWindow(QMainWindow):
         timeline_layout.addWidget(self.time_slider, 1)
         main_layout.addWidget(timeline)
         return page
+    def create_entries_page(self) -> QWidget:
+        page = QWidget()
+        main_layout = QVBoxLayout(page)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(12)
+
+        entry_panel = QFrame()
+        entry_panel.setObjectName("panel")
+        entry_layout = QVBoxLayout(entry_panel)
+        entry_layout.setContentsMargins(18, 16, 18, 18)
+        entry_layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        title = QLabel("Entry details")
+        title.setObjectName("sectionTitle")
+        header.addWidget(title)
+        header.addSpacing(14)
+        self.entries_status = QLabel("Load data to calculate entries")
+        self.entries_status.setObjectName("hint")
+        header.addWidget(self.entries_status)
+        header.addStretch()
+        self.export_entries_button = QPushButton("Export all CSV")
+        self.export_entries_button.setEnabled(False)
+        self.export_entries_button.setToolTip(
+            "Export all calculated entries, not just the selected window."
+        )
+        self.export_entries_button.clicked.connect(self.export_all_entries)
+        header.addWidget(self.export_entries_button)
+        entry_layout.addLayout(header)
+
+        filters = QHBoxLayout()
+        filters.addWidget(QLabel("Sector"))
+        self.entry_sector_input = QComboBox()
+        self.entry_sector_input.setView(QListView())
+        self.entry_sector_input.setMinimumWidth(210)
+        self.entry_sector_input.setMaxVisibleItems(15)
+        self.entry_sector_input.setToolTip(
+            "Active sectors for the date, time, centre and FL selected in Overview."
+        )
+        self.entry_sector_input.currentTextChanged.connect(self.select_sector_from_entries)
+        filters.addWidget(self.entry_sector_input)
+        filters.addStretch()
+        entry_layout.addLayout(filters)
+
+        self.entry_window_label = QLabel("Select a sector to see its entries")
+        self.entry_window_label.setObjectName("hint")
+        entry_layout.addWidget(self.entry_window_label)
+        self.entry_table = QTableWidget()
+        self.entry_table.setColumnCount(4)
+        self.entry_table.setHorizontalHeaderLabels(
+            ["Trajectory", "Entry", "Exit", "Duration (s)"]
+        )
+        self.entry_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.entry_table.verticalHeader().setVisible(False)
+        self.entry_table.setAlternatingRowColors(True)
+        self.entry_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.entry_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        entry_layout.addWidget(self.entry_table, 1)
+        main_layout.addWidget(entry_panel, 1)
+        return page
+
     def load_data(self) -> None:
+        if self.entry_thread is not None:
+            return
+        self._data_ready = False
+        self.entry_delay_timer.stop()
         required = [key for key, (_, _, is_required) in FILE_TYPES.items() if is_required]
         missing = [key for key in required if key not in self.file_paths]
         if missing:
@@ -793,6 +984,16 @@ class MainWindow(QMainWindow):
         self.load_progress_label.show()
         self.load_progress.show()
         self.set_loading_state(True)
+        self.entries = []
+        self.entry_index = None
+        self.current_sector_name = None
+        self.export_entries_button.setEnabled(False)
+        self.entry_table.setRowCount(0)
+        self.entry_window_label.setText("Waiting for entries...")
+        self.entries_status.setText("Loading data...")
+        self.entry_calculation_status.setText("Loading data...")
+        self.entry_progress.hide()
+        self.trajectory_bounds = None
         try:
             self.update_load_progress(5, "Loading ACC filter...")
             acc_filter = None
@@ -824,29 +1025,66 @@ class MainWindow(QMainWindow):
                 str(self.file_paths["CAPACITY"])
             )
             self.update_load_progress(97, "Preparing overview...")
-            self.update_overview(invalid_capacities)
-            self.update_load_progress(100, "Data loaded successfully")
-            self.set_loading_state(False)
+            self.update_overview(opening_scheme_file, invalid_capacities)
             self.show_overview_page()
+            self._data_ready = True
+            self.start_entry_calculation()
         except Exception as error:
             self.set_loading_state(False)
             self.load_progress_label.setText("Error while loading data")
             QMessageBox.critical(self, "Error loading data", str(error))
-    def update_overview(self, invalid_capacities: list[dict]) -> None:
+    def update_overview(self, opening_scheme_file, invalid_capacities: list[dict]) -> None:
         centres = sorted({acc_name for acc_name, _ in self.airspace.configurations})
         self.centre_input.blockSignals(True)
         self.centre_input.clear()
         self.centre_input.addItem("All centres")
         self.centre_input.addItems(centres)
         self.centre_input.blockSignals(False)
-        dates = [
-            segment.date_begin
-            for trajectory in self.trajectories
-            for segment in trajectory.segments
-        ]
-        if dates:
-            first_date = min(dates)
-            self.date_input.setDate(QDate(first_date.year, first_date.month, first_date.day))
+
+        # COS defines when sector configurations exist; SO6 only defines traffic.
+        # The calendar must cover the COS period, even without any trajectories.
+        cos_dates = [record.date for record in opening_scheme_file.records]
+        if cos_dates:
+            first_day, last_day = min(cos_dates), max(cos_dates)
+        elif opening_scheme_file.header is not None:
+            first_day = opening_scheme_file.header.airac_start_date
+            last_day = opening_scheme_file.header.airac_end_date
+        else:
+            raise ValueError("COS does not contain a calendar period")
+
+        first_qdate = QDate(first_day.year, first_day.month, first_day.day)
+        last_qdate = QDate(last_day.year, last_day.month, last_day.day)
+        self.date_input.blockSignals(True)
+        self.date_input.setDateRange(first_qdate, last_qdate)
+        self.date_input.setToolTip(
+            f"Opening scheme dates (COS): {first_day:%d/%m/%Y} – {last_day:%d/%m/%Y}"
+        )
+
+        # On loading a new SO6, show a date that actually has traffic when
+        # possible. Once loaded, the user's calendar selection always wins.
+        segment_days = Counter()
+        first_segment = None
+        last_segment = None
+        for trajectory in self.trajectories:
+            for segment in trajectory.segments:
+                segment_days[segment.date_begin] += 1
+                beginning = datetime.combine(segment.date_begin, segment.time_begin)
+                ending = datetime.combine(segment.date_end, segment.time_end)
+                if first_segment is None or beginning < first_segment:
+                    first_segment = beginning
+                if last_segment is None or ending > last_segment:
+                    last_segment = ending
+        self.trajectory_bounds = (
+            (first_segment, last_segment) if first_segment is not None else None
+        )
+        default_day = (
+            segment_days.most_common(1)[0][0] if segment_days else first_day
+        )
+        if not (first_day <= default_day <= last_day):
+            default_day = first_day
+        self.date_input.setDate(QDate(default_day.year, default_day.month, default_day.day))
+        self.date_input.blockSignals(False)
+
         self.capacity_by_sector = {
             capacity.sector_name: capacity.hourly_capacity
             for capacity in self.capacities
@@ -856,32 +1094,239 @@ class MainWindow(QMainWindow):
             f"{len(self.airspace.collapsed_sectors)} collapsed sectors loaded",
             f"{len(self.trajectories)} trajectories loaded",
         ]
+        if self.trajectory_bounds is not None:
+            beginning, ending = self.trajectory_bounds
+            tooltip_parts.append(
+                f"SO6 trajectory coverage: {beginning:%d/%m/%Y %H:%M} – "
+                f"{ending:%d/%m/%Y %H:%M}"
+            )
         if invalid_capacities:
             tooltip_parts.append(
                 f"{len(invalid_capacities)} capacity rows could not be read"
             )
         self.airspace_status.setToolTip("\n".join(tooltip_parts))
         self.refresh_active_sectors()
+
     def filter_sector_table(self, text: str) -> None:
         query = text.strip().lower()
         for row in range(self.sector_table.rowCount()):
             item = self.sector_table.item(row, 0)
             visible = item is not None and query in item.text().lower()
             self.sector_table.setRowHidden(row, not visible)
+
+    def selected_entry_parameters(self) -> tuple[int, int]:
+        return self.minimum_time_input.value(), self.reentry_time_input.value()
+
+    def entry_parameters_changed(self, *args) -> None:
+        if not self._data_ready:
+            return
+        self.entries = []
+        self.entry_index = None
+        self.export_entries_button.setEnabled(False)
+        self.entries_status.setText("Recalculating entries...")
+        self.entry_calculation_status.setText("Recalculating entries...")
+        self.entry_progress.setValue(0)
+        self.entry_progress.show()
+        self.refresh_entry_counts()
+        self.entry_delay_timer.start()
+
+    def start_entry_calculation(self) -> None:
+        if not self._data_ready or self.airspace is None:
+            return
+        if self.entry_thread is not None:
+            return
+        minimum_time, reentry_time = self.selected_entry_parameters()
+        self.set_loading_state(True)
+        self.load_progress.setRange(0, 100)
+        self.load_progress.setValue(0)
+        self.load_progress_label.setText("Calculating trajectory entries... 0%")
+        self.entry_calculation_status.setText(
+            f"Calculating entries (minimum {minimum_time} s, reentry {reentry_time} s)..."
+        )
+        self.entries_status.setText("Calculating entries...")
+        self.entry_progress.setValue(0)
+        self.entry_progress.show()
+        self.entry_thread = EntriesThread(
+            self.trajectories, self.airspace, minimum_time, reentry_time, self
+        )
+        self.entry_thread.progress.connect(self.update_entry_progress)
+        self.entry_thread.finished.connect(self.entry_calculation_finished)
+        self.entry_thread.start()
+
+    def update_entry_progress(self, value: int) -> None:
+        worker = self.entry_thread
+        if worker is None or worker.parameters != self.selected_entry_parameters():
+            return
+        self.entry_progress.setValue(value)
+        self.load_progress.setValue(value)
+        self.load_progress_label.setText(f"Calculating trajectory entries... {value}%")
+
+    def entry_calculation_finished(self) -> None:
+        worker = self.entry_thread
+        if worker is None:
+            return
+        self.entry_thread = None
+        worker.deleteLater()
+        if worker.parameters != self.selected_entry_parameters():
+            self.entry_delay_timer.stop()
+            self.start_entry_calculation()
+            return
+        self.entry_delay_timer.stop()
+        if worker.error_message is not None:
+            self.entries_failed(worker.error_message)
+        else:
+            self.entries_calculated(worker.result if worker.result is not None else [])
+
+    def entries_calculated(self, entries: list) -> None:
+        self.entries = entries
+        self.entry_index = EntryWindowIndex(entries)
+        self.entry_progress.setValue(100)
+        QTimer.singleShot(700, self.hide_completed_entry_progress)
+        self.export_entries_button.setEnabled(bool(entries))
+        self.load_progress.setRange(0, 100)
+        self.update_load_progress(100, f"{len(entries):,} entries calculated")
+        self.set_loading_state(False)
+        self.entries_status.setText(f"{len(entries):,} total entries")
+        minimum_time, reentry_time = self.selected_entry_parameters()
+        self.entry_calculation_status.setText(
+            f"{len(entries):,} entries · minimum {minimum_time} s · reentry {reentry_time} s"
+        )
+
+        # Never override the calendar, time, or sector that the user selected
+        # while the worker was running.
+        self.refresh_entry_counts()
+
+    def hide_completed_entry_progress(self) -> None:
+        if (
+            self.entry_thread is None
+            and not self.entry_delay_timer.isActive()
+            and self.entry_progress.value() == 100
+        ):
+            self.entry_progress.hide()
+
+    def entries_failed(self, message: str) -> None:
+        self.entry_progress.hide()
+        self.load_progress.setRange(0, 100)
+        self.load_progress_label.setText("Entry calculation failed")
+        self.set_loading_state(False)
+        self.entry_window_label.setText("Could not calculate entries")
+        self.entries_status.setText("Entry calculation failed")
+        self.entry_calculation_status.setText("Entry calculation failed")
+        QMessageBox.critical(self, "Entry calculation", message)
+
+    def export_all_entries(self) -> None:
+        if self.entry_index is None:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export entries", "entry_results.csv", "CSV files (*.csv)"
+        )
+        if not filename:
+            return
+        try:
+            export_entries_csv(self.entries, filename)
+        except OSError as error:
+            QMessageBox.critical(self, "Export entries", str(error))
+
+    def window_bounds(self) -> tuple[datetime, datetime]:
+        start = self.selected_datetime()
+        return start, start + timedelta(minutes=self.window_input.value())
+
+    def refresh_entry_counts(self, *args) -> None:
+        if not hasattr(self, "sector_table"):
+            return
+        start, end = self.window_bounds()
+        for row in range(self.sector_table.rowCount()):
+            item = self.sector_table.item(row, 0)
+            if item is None:
+                continue
+            count = None
+            if self.entry_index is not None:
+                hourly_capacity = self.capacity_by_sector.get(item.text())
+                if hourly_capacity is not None:
+                    demand = self.entry_index.demand_for_window(
+                        item.text(), start, end, hourly_capacity
+                    )
+                    count = demand.demand
+                else:
+                    count = self.entry_index.count(item.text(), start, end)
+            self.sector_table.setItem(
+                row, 1, QTableWidgetItem("-" if count is None else str(count))
+            )
+        self.update_selected_sector()
+
     def update_selected_sector(self) -> None:
         selected = self.sector_table.selectedItems()
         if not selected:
+            self.current_sector_name = None
             self.sector_map.highlight_sector(None)
+            self.selected_sector.setText("No sector selected")
+            self.sector_info.setText("Entries: -\nCapacity: -\nCapacity used: -")
+            self.entry_table.setRowCount(0)
+            self.entry_window_label.setText("Select a sector to view its entries")
+            self.entry_sector_input.blockSignals(True)
+            self.entry_sector_input.setCurrentIndex(-1)
+            self.entry_sector_input.blockSignals(False)
             return
+
         row = selected[0].row()
         sector = self.sector_table.item(row, 0).text()
-        capacity = self.sector_table.item(row, 2).text()
+        self.current_sector_name = sector
+        self.entry_sector_input.blockSignals(True)
+        self.entry_sector_input.setCurrentText(sector)
+        self.entry_sector_input.blockSignals(False)
+        capacity = self.capacity_by_sector.get(sector)
+        start, end = self.window_bounds()
+        sector_entries = (
+            self.entry_index.for_sector(sector, start, end)
+            if self.entry_index is not None else []
+        )
+        count_text = str(len(sector_entries)) if self.entry_index is not None else "-"
+        capacity_text = str(capacity) if capacity is not None else "-"
+        used_text = "-"
+        if capacity is not None and capacity > 0 and self.entry_index is not None:
+            demand = self.entry_index.demand_for_window(
+                sector, start, end, capacity
+            )
+            used_text = f"{demand.demand / demand.capacity * 100:.1f}%"
+
         self.selected_sector.setText(sector)
         self.sector_info.setText(
-            f"Flight level: FL{self.flight_level_input.value()}\n"
-            f"Entries: -\nCapacity: {capacity}\nCapacity used: -"
+            f"Map level: FL{self.flight_level_input.value()}\n"
+            f"Entries: {count_text}\nCapacity: {capacity_text} /h\n"
+            f"Capacity used: {used_text}"
         )
         self.sector_map.highlight_sector(sector)
+        if self.entry_index is None:
+            window_description = "Calculating entries for the selected parameters..."
+        else:
+            window_description = (
+                f"{start:%d/%m/%Y %H:%M} – {end:%d/%m/%Y %H:%M}   ·   "
+                f"{len(sector_entries)} entries in {sector}"
+            )
+        if (self.trajectory_bounds is not None and
+                (end <= self.trajectory_bounds[0] or
+                 start > self.trajectory_bounds[1])):
+            window_description += "  ·  No SO6 traffic for this period"
+        self.entry_window_label.setText(window_description)
+        self.entry_table.setRowCount(len(sector_entries))
+        for row, entry in enumerate(sector_entries):
+            values = (
+                str(entry.flight_identifier),
+                entry.entry_time.strftime("%H:%M:%S"),
+                entry.exit_time.strftime("%H:%M:%S"),
+                f"{entry.duration_seconds:.0f}",
+            )
+            for col, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                if col in (1, 2):
+                    moment = entry.entry_time if col == 1 else entry.exit_time
+                    cell.setToolTip(moment.strftime("%Y-%m-%d %H:%M:%S"))
+                self.entry_table.setItem(row, col, cell)
+
+    def select_sector_from_entries(self, sector_name: str) -> None:
+        if sector_name:
+            self.select_sector_from_map(sector_name)
+
     def select_sector_from_map(self, sector_name: str) -> None:
         for row in range(self.sector_table.rowCount()):
             item = self.sector_table.item(row, 0)
@@ -918,6 +1363,8 @@ class MainWindow(QMainWindow):
             )
         ]
         visible_sectors.sort(key=lambda sector: sector.name)
+        previous_sector = self.current_sector_name
+        self.sector_table.blockSignals(True)
         self.sector_table.clearSelection()
         self.sector_table.setRowCount(len(visible_sectors))
         for row, sector in enumerate(visible_sectors):
@@ -929,14 +1376,31 @@ class MainWindow(QMainWindow):
                 2,
                 QTableWidgetItem("-" if capacity is None else str(capacity)),
             )
+        self.sector_table.blockSignals(False)
+        self.entry_sector_input.blockSignals(True)
+        self.entry_sector_input.clear()
+        self.entry_sector_input.addItems([sector.name for sector in visible_sectors])
+        self.entry_sector_input.setCurrentIndex(-1)
+        self.entry_sector_input.blockSignals(False)
         self.filter_sector_table(self.sector_search.text())
         self.sector_map.set_sectors(visible_sectors, flight_level)
         self.map_level_label.setText(f"FL{flight_level}")
-        self.selected_sector.setText("No sector selected")
-        self.sector_info.setText(
-            f"Flight level: FL{flight_level}\n"
-            "Entries: -\nCapacity: -\nCapacity used: -"
+        self.refresh_entry_counts()
+        selected_row = next(
+            (row for row, sector in enumerate(visible_sectors)
+             if sector.name == previous_sector and not self.sector_table.isRowHidden(row)),
+            None,
         )
+        if selected_row is None:
+            selected_row = next(
+                (row for row in range(self.sector_table.rowCount())
+                 if not self.sector_table.isRowHidden(row)),
+                None,
+            )
+        if selected_row is not None:
+            self.sector_table.selectRow(selected_row)
+        else:
+            self.update_selected_sector()
         if acc_name is None:
             active_centres = {
                 period.acc_name
@@ -989,6 +1453,11 @@ class MainWindow(QMainWindow):
         mins = minutes % 60
         self.time_label.setText(f"{hours:02d}:{mins:02d}")
         self.refresh_active_sectors()
+    def closeEvent(self, event) -> None:
+        if self.entry_thread is not None and self.entry_thread.isRunning():
+            self.entry_thread.wait()
+        super().closeEvent(event)
+
     def apply_style(self) -> None:
         self.setStyleSheet(
             """
@@ -1061,6 +1530,19 @@ class MainWindow(QMainWindow):
                 font-weight: 700;
             }
             QProgressBar#loadProgressBar::chunk {
+                background: #2563eb;
+                border-radius: 7px;
+            }
+            QProgressBar#entryProgressBar {
+                color: #111111;
+                background: #e9edf2;
+                border: 1px solid #d3d9e0;
+                border-radius: 8px;
+                text-align: center;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            QProgressBar#entryProgressBar::chunk {
                 background: #2563eb;
                 border-radius: 7px;
             }
@@ -1187,6 +1669,12 @@ class MainWindow(QMainWindow):
             }
             QLineEdit:read-only {
                 background: #fafafa;
+            }
+            QSplitter::handle {
+                background: #eef1f5;
+            }
+            QSplitter::handle:hover {
+                background: #cbd5e1;
             }
             QTableWidget {
                 color: #111111;
