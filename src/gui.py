@@ -4,7 +4,7 @@ from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
 from PySide6.QtCore import QThread
 from PySide6.QtCore import QDate, QPointF, QRectF, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProgressBar,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from shapely.ops import unary_union
+from shapely.ops import polylabel, unary_union
 from src.services.airspace_builder import build_airspace
 from src.services.demand_calculator import EntryWindowIndex
 from src.services.entry_exporter import export_entries_csv
@@ -185,6 +186,23 @@ class SectorMapView(QGraphicsView):
             return unary_union(polygons)
         except Exception:
             return None
+    def label_anchor(self, geometry) -> QPointF:
+        # Keep the label inside the largest connected part of the visible sector.
+        polygons = self.polygon_geometries(geometry)
+        polygon = max(polygons, key=lambda item: item.area)
+        try:
+            point = polylabel(polygon, tolerance=0.5)
+        except Exception:
+            point = polygon.representative_point()
+        return self.world_point(point.x, point.y)
+
+    @staticmethod
+    def center_label(label: QGraphicsSimpleTextItem) -> None:
+        # Translate in item-local coordinates so the text stays centered even
+        # when the map is zoomed (ItemIgnoresTransformations).
+        center = label.boundingRect().center()
+        label.setTransform(QTransform.fromTranslate(-center.x(), -center.y()))
+
     def normal_pen(self) -> QPen:
         pen = QPen(QColor("#365b78"))
         pen.setWidthF(1.15)
@@ -272,8 +290,7 @@ class SectorMapView(QGraphicsView):
                 self.map_scene.addItem(item)
                 self.sector_items.setdefault(sector.name, []).append(item)
             try:
-                point = geometry.representative_point()
-                position = self.world_point(point.x, point.y)
+                position = self.label_anchor(geometry)
                 self.label_positions[sector.name] = position
                 label_candidates.append((float(geometry.area), sector.name, position))
             except Exception:
@@ -291,6 +308,7 @@ class SectorMapView(QGraphicsView):
                 True,
             )
             label.setPos(position)
+            self.center_label(label)
             label.setZValue(20)
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
@@ -375,6 +393,7 @@ class SectorMapView(QGraphicsView):
             True,
         )
         label.setPos(position)
+        self.center_label(label)
         label.setZValue(25)
         self.map_scene.addItem(label)
         self.sector_labels[sector_name] = label
@@ -392,6 +411,7 @@ class SectorMapView(QGraphicsView):
             font = label.font()
             font.setBold(name == sector_name)
             label.setFont(font)
+            self.center_label(label)
             label.setBrush(
                 QBrush(QColor("#063f78" if name == sector_name else "#17324a"))
             )
@@ -776,6 +796,7 @@ class MainWindow(QMainWindow):
         parameters_layout.addSpacing(15)
         self.entry_calculation_status = QLabel("Load data to calculate entries")
         self.entry_calculation_status.setObjectName("hint")
+        self.entry_calculation_status.setFixedWidth(460)
         parameters_layout.addWidget(self.entry_calculation_status)
         self.entry_progress = QProgressBar()
         self.entry_progress.setObjectName("entryProgressBar")
@@ -783,10 +804,12 @@ class MainWindow(QMainWindow):
         self.entry_progress.setValue(0)
         self.entry_progress.setFormat("%p%")
         self.entry_progress.setTextVisible(True)
-        self.entry_progress.setFixedSize(180, 19)
+        self.entry_progress.setFixedHeight(19)
+        progress_policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        progress_policy.setRetainSizeWhenHidden(True)
+        self.entry_progress.setSizePolicy(progress_policy)
         self.entry_progress.hide()
-        parameters_layout.addWidget(self.entry_progress)
-        parameters_layout.addStretch()
+        parameters_layout.addWidget(self.entry_progress, 1)
         controls_container.addLayout(parameters_layout)
         main_layout.addWidget(controls)
         content = QSplitter(Qt.Orientation.Horizontal)
@@ -855,16 +878,12 @@ class MainWindow(QMainWindow):
         map_header.addSpacing(8)
         map_header.addWidget(selected_legend)
         map_header.addSpacing(10)
-        attribution = QLabel("Map: Esri World Physical")
-        attribution.setObjectName("mapAttribution")
         zoom_out_button = QPushButton("−")
         zoom_out_button.setObjectName("zoomButton")
         zoom_out_button.setFixedSize(34, 30)
         zoom_in_button = QPushButton("+")
         zoom_in_button.setObjectName("zoomButton")
         zoom_in_button.setFixedSize(34, 30)
-        map_header.addWidget(attribution)
-        map_header.addSpacing(10)
         map_header.addWidget(zoom_out_button)
         map_header.addWidget(zoom_in_button)
         map_header.addWidget(fit_button)
@@ -931,7 +950,20 @@ class MainWindow(QMainWindow):
             "Export all calculated entries, not just the selected window."
         )
         self.export_entries_button.clicked.connect(self.export_all_entries)
-        header.addWidget(self.export_entries_button)
+
+        self.export_window_button = QPushButton("Export window CSV")
+        self.export_window_button.setEnabled(False)
+        self.export_window_button.setToolTip(
+            "Export all sectors' entries within the date/time window shown. "
+            "Step sets the time-slider increments."
+        )
+        self.export_window_button.clicked.connect(self.export_window_entries)
+
+        export_buttons = QVBoxLayout()
+        export_buttons.setSpacing(6)
+        export_buttons.addWidget(self.export_entries_button)
+        export_buttons.addWidget(self.export_window_button)
+        header.addLayout(export_buttons)
         entry_layout.addLayout(header)
 
         filters = QHBoxLayout()
@@ -988,6 +1020,7 @@ class MainWindow(QMainWindow):
         self.entry_index = None
         self.current_sector_name = None
         self.export_entries_button.setEnabled(False)
+        self.export_window_button.setEnabled(False)
         self.entry_table.setRowCount(0)
         self.entry_window_label.setText("Waiting for entries...")
         self.entries_status.setText("Loading data...")
@@ -1123,8 +1156,9 @@ class MainWindow(QMainWindow):
         self.entries = []
         self.entry_index = None
         self.export_entries_button.setEnabled(False)
+        self.export_window_button.setEnabled(False)
         self.entries_status.setText("Recalculating entries...")
-        self.entry_calculation_status.setText("Recalculating entries...")
+        self.entry_calculation_status.setText("Calculating entries...")
         self.entry_progress.setValue(0)
         self.entry_progress.show()
         self.refresh_entry_counts()
@@ -1140,9 +1174,7 @@ class MainWindow(QMainWindow):
         self.load_progress.setRange(0, 100)
         self.load_progress.setValue(0)
         self.load_progress_label.setText("Calculating trajectory entries... 0%")
-        self.entry_calculation_status.setText(
-            f"Calculating entries (minimum {minimum_time} s, reentry {reentry_time} s)..."
-        )
+        self.entry_calculation_status.setText("Calculating entries...")
         self.entries_status.setText("Calculating entries...")
         self.entry_progress.setValue(0)
         self.entry_progress.show()
@@ -1183,14 +1215,12 @@ class MainWindow(QMainWindow):
         self.entry_progress.setValue(100)
         QTimer.singleShot(700, self.hide_completed_entry_progress)
         self.export_entries_button.setEnabled(bool(entries))
+        self.export_window_button.setEnabled(True)
         self.load_progress.setRange(0, 100)
         self.update_load_progress(100, f"{len(entries):,} entries calculated")
         self.set_loading_state(False)
         self.entries_status.setText(f"{len(entries):,} total entries")
-        minimum_time, reentry_time = self.selected_entry_parameters()
-        self.entry_calculation_status.setText(
-            f"{len(entries):,} entries · minimum {minimum_time} s · reentry {reentry_time} s"
-        )
+        self.entry_calculation_status.setText(f"{len(entries):,} entries")
 
         # Never override the calendar, time, or sector that the user selected
         # while the worker was running.
@@ -1218,12 +1248,37 @@ class MainWindow(QMainWindow):
         if self.entry_index is None:
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Export entries", "entry_results.csv", "CSV files (*.csv)"
+            self, "Export entries", "entry_results_with_date.csv", "CSV files (*.csv)"
         )
         if not filename:
             return
         try:
-            export_entries_csv(self.entries, filename)
+            export_entries_csv(self.entries, filename, include_date=True)
+        except OSError as error:
+            QMessageBox.critical(self, "Export entries", str(error))
+
+    def export_window_entries(self) -> None:
+        if self.entry_index is None:
+            return
+
+        start, end = self.window_bounds()
+        window_entries = [
+            entry for entry in self.entries
+            if start <= entry.entry_time < end
+        ]
+
+        suggested_name = (
+            f"entries_{start:%Y%m%d_%H%M}_"
+            f"{self.window_input.value()}min_step{self.step_input.value()}min.csv"
+        )
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export entries for selected window", suggested_name,
+            "CSV files (*.csv)",
+        )
+        if not filename:
+            return
+        try:
+            export_entries_csv(window_entries, filename, include_date=True)
         except OSError as error:
             QMessageBox.critical(self, "Export entries", str(error))
 
@@ -1534,16 +1589,16 @@ class MainWindow(QMainWindow):
                 border-radius: 7px;
             }
             QProgressBar#entryProgressBar {
-                color: #111111;
-                background: #e9edf2;
-                border: 1px solid #d3d9e0;
+                color: #174c80;
+                background: #edf4fc;
+                border: 1px solid #d3dce7;
                 border-radius: 8px;
                 text-align: center;
                 font-size: 11px;
                 font-weight: 700;
             }
             QProgressBar#entryProgressBar::chunk {
-                background: #2563eb;
+                background: #93c5fd;
                 border-radius: 7px;
             }
             QLabel#timeLabel {
@@ -1626,10 +1681,6 @@ class MainWindow(QMainWindow):
                 color: #0b57d0;
                 font-size: 11px;
                 font-weight: 600;
-            }
-            QLabel#mapAttribution {
-                color: #6b7280;
-                font-size: 9px;
             }
             QGraphicsView#sectorMapView {
                 background: #b8c8b0;

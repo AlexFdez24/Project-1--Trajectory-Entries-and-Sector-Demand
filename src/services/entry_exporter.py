@@ -35,6 +35,7 @@ def export_entries_csv(
     *,
     delimiter: str = ";",
     sort: bool = True,
+    include_date: bool = False,
 ) -> Path:
     """Write *entries* to a CSV file at *path*."""
     path = Path(path)
@@ -47,17 +48,22 @@ def export_entries_csv(
 
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh, delimiter=delimiter)
-        writer.writerow(_HEADERS)
+        headers = (
+            ["Trajectory", "Date", "Sector", "Entry", "Exit", "Duration_s"]
+            if include_date else _HEADERS
+        )
+        writer.writerow(headers)
 
         for entry in entries:
-            writer.writerow(
-                [
-                    entry.flight_identifier,
-                    entry.sector_name,
-                    _format_time(entry.entry_time),
-                    _format_time(entry.exit_time),
-                    f"{entry.duration_seconds:.0f}",
-                ]
-            )
+            row = [
+                entry.flight_identifier,
+                entry.sector_name,
+                _format_time(entry.entry_time),
+                _format_time(entry.exit_time),
+                f"{entry.duration_seconds:.0f}",
+            ]
+            if include_date:
+                row.insert(1, entry.entry_time.strftime("%Y-%m-%d"))
+            writer.writerow(row)
 
     return path
