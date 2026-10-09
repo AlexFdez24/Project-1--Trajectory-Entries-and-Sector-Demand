@@ -3,7 +3,17 @@ from pathlib import Path
 
 from src.models.inputData import ConfigurationFile, ConfigurationRecord, FileHeader
 
-
+# ==========================================================================================================================================
+# Function: parse_cfg
+# Description: Parses CFG (Configuration) data files, reading optional file header metadata and mapping entries linking ACCs, configuration 
+#              scheme names, and assigned sectors.
+#
+# Inputs:
+#   file_path         : Path to the target CFG file [str | Path].
+#
+# Outputs:
+#   ConfigurationFile : Container object holding optional header metadata and the list of ConfigurationRecord entries [ConfigurationFile].
+# ==========================================================================================================================================
 def parse_cfg(file_path: str | Path) -> ConfigurationFile:
     file_path = Path(file_path)
 
@@ -20,8 +30,6 @@ def parse_cfg(file_path: str | Path) -> ConfigurationFile:
     if not lines:
         raise ValueError(f"Empty CFG file: {file_path}")
 
-    # La cabecera "#;CONFIGURATION;..." es opcional: algunos ficheros
-    # reales (como Configuration_1608.cfg) empiezan directo con los datos.
     first_line_number, first_line = lines[0]
 
     if first_line.startswith("#"):
@@ -54,7 +62,17 @@ def parse_cfg(file_path: str | Path) -> ConfigurationFile:
 
     return ConfigurationFile(header=header, records=records)
 
-
+# ================================================================================================================
+# Function: _parse_header
+# Description: Extracts and validates standard metadata from a CFG header line, constructing a FileHeader object.
+#
+# Inputs:
+#   line        : Raw header line text [str].
+#   line_number : Line number in the source file for error reporting [int].
+#
+# Outputs:
+#   FileHeader  : Structured header metadata object [FileHeader].
+# ================================================================================================================
 def _parse_header(line: str, line_number: int) -> FileHeader:
     fields = line.split(";")
 
@@ -88,7 +106,16 @@ def _parse_header(line: str, line_number: int) -> FileHeader:
         datasource=datasource,
     )
 
-
+# =================================================================================================
+# Function: _parse_yyyymmdd
+# Description: Converts an 8-character date string in YYYYMMDD format into a datetime.date object.
+#
+# Inputs:
+#   value : Date string in YYYYMMDD format [str].
+#
+# Outputs:
+#   date  : Parsed date [date].
+# =================================================================================================
 def _parse_yyyymmdd(value: str) -> date:
     value = value.strip()
     return date(int(value[0:4]), int(value[4:6]), int(value[6:8]))

@@ -8,7 +8,17 @@ from src.models.inputData import (
     SubAirspace,
 )
 
-
+# ===================================================================================================================
+# Function: parse_spc
+# Description: Parses SPC (Collapsed Sectors) data files, extracting optional file headers, AIRAC cycles, top-level 
+#              airspaces, and their nested sub-airspaces.
+#
+# Inputs:
+#   file_path : Path to the target SPC file [str | Path].
+#
+# Outputs:
+#   SpcFile   : Parsed file object containing header metadata, AIRAC cycle info, and structured airspaces [SpcFile].
+# ===================================================================================================================
 def parse_spc(file_path: str | Path) -> SpcFile:
     file_path = Path(file_path)
 
@@ -34,12 +44,6 @@ def parse_spc(file_path: str | Path) -> SpcFile:
     start_index = 0
 
     first_line_number, first_line = lines[0]
-
-    # --------------------------------------------------
-    # Full header
-    # Example:
-    # #;AIRSPACE;2;383;20140206;20140305;4082;EAR_P
-    # --------------------------------------------------
 
     if first_line.startswith("#;"):
         fields = [
@@ -84,28 +88,12 @@ def parse_spc(file_path: str | Path) -> SpcFile:
 
         start_index = 1
 
-    # --------------------------------------------------
-    # Simplified real format
-    # Example:
-    # 6164
-    #
-    # This value is the NM AIRAC cycle
-    # --------------------------------------------------
-
     elif first_line.isdigit():
         airac_cycle = int(first_line)
         start_index = 1
 
-    # --------------------------------------------------
-    # No header
-    # --------------------------------------------------
-
     else:
         start_index = 0
-
-    # --------------------------------------------------
-    # Airspaces
-    # --------------------------------------------------
 
     airspaces = []
     i = start_index
@@ -119,11 +107,6 @@ def parse_spc(file_path: str | Path) -> SpcFile:
             for field in line.split(";")
         ]
 
-        # Official format:
-        # A;ID;NAME;TYPE;N;CATEGORY
-        #
-        # Real project format:
-        # A;ID;NAME;TYPE;N
         if len(fields) not in (5, 6):
             raise ValueError(
                 f"Invalid SPC airspace at line "
@@ -163,10 +146,6 @@ def parse_spc(file_path: str | Path) -> SpcFile:
         )
 
         i += 1
-
-        # --------------------------------------------------
-        # Sub-airspaces
-        # --------------------------------------------------
 
         for _ in range(number_of_sub_airspaces):
 

@@ -4,7 +4,16 @@ from typing import Iterator
 
 from src.models.trajectory import Trajectory, TrajectorySegment
 
-
+# ========================================================================================================
+# Function: _parse_time
+# Description: Converts a 6-character string representation of time (HHMMSS) into a datetime.time object.
+#
+# Inputs:
+#   value : Time in HHMMSS format [str].
+#
+# Outputs:
+#   time  : Parsed time [time].
+# ========================================================================================================
 def _parse_time(value: str) -> time:
     return time(
         int(value[0:2]),
@@ -12,7 +21,17 @@ def _parse_time(value: str) -> time:
         int(value[4:6]),
     )
 
-
+# ==========================================================================================================
+# Function: _parse_date
+# Description: Converts a 6-character string representation of a date (YYMMDD) into a datetime.date object, 
+#              handling two-digit year expansion.
+#
+# Inputs:
+#   value : Date in YYMMDD format [str].
+#
+# Outputs:
+#   date  : Parsed date [date].
+# ==========================================================================================================
 def _parse_date(value: str) -> date:
     year = int(value[0:2])
     year += 2000 if year <= 68 else 1900
@@ -23,7 +42,17 @@ def _parse_date(value: str) -> date:
         int(value[4:6]),
     )
 
-
+# ===========================================================================================
+# Function: _iter_so6_segments
+# Description: Reads an SO6 flight data file (Trajectories), parsing 20-field records into 
+#              TrajectorySegment instances with internal string caching.
+#
+# Inputs:
+#   file_path : Path to the target SO6 file [str | Path].
+#
+# Outputs:
+#   Iterator  : Generator yielding parsed trajectory segments [Iterator[TrajectorySegment]].
+# ===========================================================================================
 def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
     file_path = Path(file_path)
 
@@ -99,11 +128,31 @@ def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
                     f"Invalid SO6 data at line {line_number}: {line.rstrip()}"
                 ) from error
 
-
+# =================================================================================
+# Function: parse_so6_segments
+# Description: Reads an SO6 file (Trajectories) and returns a complete list of all 
+#              individual trajectory segments across all flights.
+#
+# Inputs:
+#   file_path : Path to the target SO6 file [str | Path].
+#
+# Outputs:
+#   list      : List of parsed trajectory segments [list[TrajectorySegment]].
+# =================================================================================
 def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
     return list(_iter_so6_segments(file_path))
 
-
+# ===================================================================================================
+# Function: parse_so6
+# Description: Reads an SO6 file (Trajectories), groups trajectory segments by flight identifier,
+#              sorts each flight's segments by sequence number, and returns full Trajectory objects.
+#
+# Inputs:
+#   file_path : Path to the target SO6 file [str | Path].
+#
+# Outputs:
+#   list      : List of Trajectory instances containing sorted flight segments [list[Trajectory]].
+# ===================================================================================================
 def parse_so6(file_path: str | Path) -> list[Trajectory]:
     trajectories_by_id: dict[int, Trajectory] = {}
 

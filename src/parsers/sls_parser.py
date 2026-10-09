@@ -2,7 +2,17 @@ from pathlib import Path
 
 from src.models.inputData import SectorListRecord
 
-
+# ==========================================================================================
+# Function: parse_sls
+# Description: Parses SLS (Elementary Sectors) data files, extracting mapping records that 
+#              link elementary sectors to specific 3D airspace volumes and vertical bounds.
+#
+# Inputs:
+#   file_path : Path to the target SLS file [str | Path].
+#
+# Outputs:
+#   list      : List of parsed sector list records [list[SectorListRecord]].
+# ==========================================================================================
 def parse_sls(file_path: str | Path) -> list[SectorListRecord]:
     file_path = Path(file_path)
 

@@ -2,7 +2,17 @@ from pathlib import Path
 
 from src.models.inputData import Airblock, AirspacePoint
 
-
+# =================================================================================================================
+# Function: parse_are
+# Description: Parses ARE (Airblocks) data files, extracting 15-field header records and their associated boundary 
+#              coordinate points to construct Airblock objects with metrics and vertical limits.
+#
+# Inputs:
+#   file_path : Path to the target ARE file [str | Path].
+#
+# Outputs:
+#   list      : List of parsed airblock objects containing spatial points and metrics [list[Airblock]].
+# =================================================================================================================
 def parse_are(file_path: str | Path) -> list[Airblock]:
     file_path = Path(file_path)
 

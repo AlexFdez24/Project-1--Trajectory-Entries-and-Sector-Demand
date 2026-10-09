@@ -7,7 +7,17 @@ from src.models.inputData import (
     OpeningSchemeRecord,
 )
 
-
+# ==============================================================================================================================================
+# Function: parse_cos
+# Description: Parses COS (Opening Scheme) data files, extracting optional file header metadata and detailed opening schedule records 
+#              containing dates, ACC identifiers, active configuration names, and operational time windows.
+#
+# Inputs:
+#   file_path         : Path to the target COS file [str | Path].
+#
+# Outputs:
+#   OpeningSchemeFile : Parsed file container holding optional header metadata and the list of OpeningSchemeRecord entries [OpeningSchemeFile].
+# ==============================================================================================================================================
 def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
     file_path = Path(file_path)
 
@@ -26,10 +36,6 @@ def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
 
     header = None
     start_index = 0
-
-    # --------------------------------------------------
-    # Optional header
-    # --------------------------------------------------
 
     first_line_number, first_line = lines[0]
 
@@ -67,12 +73,7 @@ def parse_cos(file_path: str | Path) -> OpeningSchemeFile:
                 f"Invalid COS header: {first_line}"
             ) from error
 
-        # Records start after the header
         start_index = 1
-
-    # --------------------------------------------------
-    # Records
-    # --------------------------------------------------
 
     records = []
 
