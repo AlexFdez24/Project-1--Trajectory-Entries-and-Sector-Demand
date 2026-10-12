@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from shapely.ops import polylabel, unary_union
+from src.map_switcher import SectorMapSwitcher
 from src.services.airspace_builder import build_airspace
 from src.services.demand_calculator import EntryWindowIndex
 from src.services.entry_exporter import export_entries_csv
@@ -940,6 +941,11 @@ class MainWindow(QMainWindow):
         map_panel = QFrame()
         map_panel.setObjectName("mapPanel")
         map_layout = QVBoxLayout(map_panel)
+        map_2d = SectorMapView()
+        map_2d.setObjectName("sectorMapView")
+        # 2D | 3D toggle: the switcher forwards every map call to both views.
+        self.sector_map = SectorMapSwitcher(map_2d)
+        self.sector_map.sector_clicked.connect(self.select_sector_from_map)
         map_header = QHBoxLayout()
         map_title = QLabel("Sector map")
         map_title.setObjectName("sectionTitle")
@@ -959,6 +965,8 @@ class MainWindow(QMainWindow):
         map_header.addWidget(map_title)
         map_header.addSpacing(12)
         map_header.addWidget(self.map_level_label)
+        map_header.addSpacing(12)
+        map_header.addWidget(self.sector_map.mode_switch)
         map_header.addStretch()
         map_header.addWidget(active_legend)
         map_header.addSpacing(8)
@@ -978,9 +986,6 @@ class MainWindow(QMainWindow):
         map_header.addWidget(zoom_in_button)
         map_header.addWidget(fit_button)
         map_layout.addLayout(map_header)
-        self.sector_map = SectorMapView()
-        self.sector_map.setObjectName("sectorMapView")
-        self.sector_map.sector_clicked.connect(self.select_sector_from_map)
         zoom_out_button.clicked.connect(self.sector_map.zoom_out)
         zoom_in_button.clicked.connect(self.sector_map.zoom_in)
         fit_button.clicked.connect(self.sector_map.fit_to_sectors)
@@ -1143,6 +1148,7 @@ class MainWindow(QMainWindow):
             )
             self.update_load_progress(78, "Loading trajectories...")
             self.trajectories = parse_so6(self.file_paths["SO6"])
+            self.sector_map.set_trajectories(self.trajectories)
             self.update_load_progress(90, "Loading sector capacities...")
             self.capacities, invalid_capacities = read_capacities_from_csv(
                 str(self.file_paths["CAPACITY"])
@@ -1470,6 +1476,7 @@ class MainWindow(QMainWindow):
             self.entry_sector_input.blockSignals(True)
             self.entry_sector_input.setCurrentIndex(-1)
             self.entry_sector_input.blockSignals(False)
+            self.sector_map.show_entries(None, [], *self.window_bounds())
             self.update_sector_status_colors()
             return
 
@@ -1501,6 +1508,7 @@ class MainWindow(QMainWindow):
             f"Capacity used: {used_text}"
         )
         self.sector_map.highlight_sector(sector)
+        self.sector_map.show_entries(sector, sector_entries, start, end)
         self.update_sector_status_colors()
         if self.entry_index is None:
             window_description = "Calculating entries for the selected parameters..."
@@ -1588,7 +1596,9 @@ class MainWindow(QMainWindow):
         self.entry_sector_input.setCurrentIndex(-1)
         self.entry_sector_input.blockSignals(False)
         self.filter_sector_table(self.sector_search.text())
-        self.sector_map.set_sectors(visible_sectors, flight_level)
+        self.sector_map.set_sectors(
+            visible_sectors, flight_level, context_sectors=active_sectors
+        )
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
         self.sector_table.clearSelection()

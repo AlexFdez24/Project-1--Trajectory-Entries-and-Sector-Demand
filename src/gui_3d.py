@@ -1,0 +1,1289 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from math import radians, tan
+
+import numpy as np
+import pyqtgraph.opengl as gl
+from OpenGL import GL
+from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
+from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QMatrix4x4,
+    QPainter,
+    QPen,
+    QVector3D,
+    QVector4D,
+)
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+from shapely.ops import polylabel, unary_union
+
+from src.services.scene_3d import (
+    PickVolume,
+    PrismMesh,
+    SceneProjection,
+    SectorLayer,
+    TrafficIndex,
+    outline_pairs,
+    pick_volume,
+    polygon_parts,
+    prism_mesh,
+    stack_layers,
+)
+
+# ===============================================================================================
+# Module: gui_3d
+# Description: Interactive 3D view of the active sectors, drawn with OpenGL through pyqtgraph.
+#              The volumes (airblock + flight level band) of each sector are merged into a stack
+#              of layers and extruded, coloured with the same status colours as the 2D map, and
+#              can be clicked to select the sector.
+#              The view also shows the selected flight level as a plane, the map tiles on the
+#              ground, the traffic at the selected time and the trajectories of the flights that
+#              enter the selected sector in the current window (entry / exit points included).
+# ===============================================================================================
+
+# Item draw order (pyqtgraph draws lower depth values first). The traffic goes after the
+# translucent volumes so the flights inside a sector are not tinted away by it.
+GROUND_DEPTH = -30
+OUTLINE_DEPTH = 0
+VOLUME_DEPTH = 20
+LEVEL_PLANE_DEPTH = 25
+TRAFFIC_DEPTH = 30
+LABEL_DEPTH = 100
+
+# The ground is drawn first and without depth test: everything else is above it,
+# so no z-fighting between the tiles, the ground and the footprints drawn on it.
+GROUND_OPTIONS = {
+    GL.GL_DEPTH_TEST: False,
+    GL.GL_BLEND: True,
+    GL.GL_CULL_FACE: False,
+    "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+    "glDepthMask": (GL.GL_TRUE,),
+}
+# Lines and points hide each other properly and stay visible through the volumes.
+SOLID_OPTIONS = {
+    GL.GL_DEPTH_TEST: True,
+    GL.GL_BLEND: True,
+    GL.GL_CULL_FACE: False,
+    "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+    "glDepthMask": (GL.GL_TRUE,),
+}
+# Translucent volumes are depth tested but do not write depth, so overlapping
+# volumes blend instead of hiding each other depending on the draw order.
+TRANSLUCENT_OPTIONS = {
+    GL.GL_DEPTH_TEST: True,
+    GL.GL_BLEND: True,
+    GL.GL_CULL_FACE: False,
+    "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+    "glDepthMask": (GL.GL_FALSE,),
+}
+
+TILE_URL = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/"
+    "World_Physical_Map/MapServer/tile/{z}/{y}/{x}"
+)
+TILE_SIZE = 256
+TILE_MAX_ZOOM = 8
+TILE_MAX_PIXELS = 3072
+
+# Upper limits of FL999 mean "unlimited": draw them up to FL660, the highest real limit.
+UNLIMITED_LEVEL = 999
+DISPLAY_CEILING = 660
+
+BACKGROUND_COLOR = "#e9eef3"
+GROUND_COLOR = "#dfe5da"
+DEFAULT_VERTICAL_SCALE = 10
+GROUND_MARGIN = 0.18
+TRAFFIC_LEAD = timedelta(minutes=8)
+
+
+@dataclass(frozen=True)
+class _Style:
+    fill: str
+    fill_alpha: float
+    edge: str
+    edge_alpha: float
+    edge_width: float
+    text: str
+
+
+# Same palette as the 2D map: blue = active, orange = 80-100 % capacity, red = overloaded.
+STATUS_STYLES = {
+    None: _Style("#8db7d6", 0.22, "#365b78", 0.80, 1.1, "#17324a"),
+    "warning": _Style("#f59e0b", 0.26, "#b45309", 0.85, 1.2, "#9a4a00"),
+    "overloaded": _Style("#dc2626", 0.28, "#991b1b", 0.90, 1.2, "#991b1b"),
+}
+SELECTED_STYLES = {
+    None: _Style("#6fa9d2", 0.34, "#2563eb", 1.0, 2.6, "#063f78"),
+    "warning": _Style("#f59e0b", 0.36, "#ea8a00", 1.0, 2.6, "#9a4a00"),
+    "overloaded": _Style("#dc2626", 0.38, "#b91c1c", 1.0, 2.6, "#991b1b"),
+}
+CONTEXT_STYLE = _Style("#94a3b8", 0.06, "#64748b", 0.32, 1.0, "#475569")
+# While a sector is selected the other coloured sectors fade, keeping their status colour.
+UNSELECTED_FADE = 0.55
+
+LEVEL_PLANE_COLOR = "#0284c7"
+FOOTPRINT_COLOR = "#1e3a5f"
+GRATICULE_COLOR = "#64748b"
+TRAFFIC_COLOR = "#1f2937"
+FLIGHT_PATH_COLOR = "#475569"
+FLIGHT_INSIDE_COLOR = "#7c3aed"
+ENTRY_COLOR = "#16a34a"
+EXIT_COLOR = "#dc2626"
+
+
+def display_top(bottom_level: float, top_level: float) -> float:
+    """Upper level used for drawing: unlimited tops are cut at DISPLAY_CEILING."""
+    if top_level < UNLIMITED_LEVEL:
+        return top_level
+    return max(DISPLAY_CEILING, bottom_level + 20)
+
+
+def level_text(level: float) -> str:
+    return "UNL" if level >= UNLIMITED_LEVEL else f"FL{level:.0f}"
+
+
+def view_projection(view) -> QMatrix4x4:
+    """Projection x view matrix of a GLViewWidget (pyqtgraph 0.13 and 0.14 signatures)."""
+    viewport = view.getViewport()
+    try:
+        projection = view.projectionMatrix(viewport, viewport)
+    except TypeError:  # pyqtgraph < 0.14: projectionMatrix(region=None)
+        projection = view.projectionMatrix(viewport)
+    return projection * view.viewMatrix()
+
+
+def _rgba(color: str, alpha: float = 1.0) -> tuple[float, float, float, float]:
+    qcolor = QColor(color)
+    return qcolor.redF(), qcolor.greenF(), qcolor.blueF(), alpha
+
+
+def _pairs(points: np.ndarray) -> np.ndarray:
+    """Consecutive points of a polyline as GL "lines" pairs."""
+    if len(points) < 2:
+        return np.zeros((0, 3), dtype=np.float32)
+    pairs = np.empty((2 * (len(points) - 1), 3), dtype=np.float32)
+    pairs[0::2] = points[:-1]
+    pairs[1::2] = points[1:]
+    return pairs
+
+
+def _set_lines(item, pairs: np.ndarray, **kwargs) -> None:
+    """GLLinePlotItem cannot draw an empty array; hide the item instead."""
+    if len(pairs) == 0:
+        item.setVisible(False)
+        return
+    item.setData(pos=pairs, **kwargs)
+    item.setVisible(True)
+
+
+def _set_points(item, points: np.ndarray, **kwargs) -> None:
+    if len(points) == 0:
+        item.setVisible(False)
+        return
+    item.setData(pos=points, **kwargs)
+    item.setVisible(True)
+
+
+# ==================================================================================================
+# Class: _SectorGeometry
+# Description: Everything the view needs to draw and pick one sector, built once per sector and
+#              cached (the opening scheme only reorganises the same sectors through the day).
+# ==================================================================================================
+@dataclass
+class _SectorGeometry:
+    volumes: tuple
+    layers: list[SectorLayer]
+    mesh: PrismMesh
+    pick_volumes: list[PickVolume]
+    footprint: object
+    bounds: tuple[float, float, float, float]
+    bottom_level: float
+    top_level: float
+    label_anchor: tuple[float, float]
+    display_top_level: float
+
+    def matches(self, volumes) -> bool:
+        return len(volumes) == len(self.volumes) and all(
+            a is b for a, b in zip(volumes, self.volumes)
+        )
+
+    def footprint_at(self, flight_level: float):
+        for layer in self.layers:
+            if layer.contains_level(flight_level):
+                return layer.footprint
+        return None
+
+
+@dataclass
+class _SectorItems:
+    geometry: _SectorGeometry
+    mesh_item: object
+    edge_item: object
+    style: _Style | None = None
+
+
+@dataclass
+class _Label:
+    position: tuple[float, float, float]
+    text: str
+    color: str
+    priority: float
+    bold: bool = False
+    border: str | None = None
+    pinned: bool = False  # kept inside the view instead of hidden when off-screen
+
+
+# =============================================================================================
+# Class: _LabelLayer
+# Description: Draws the sector labels (and the flight level tag) as small boxes with QPainter
+#              on top of the 3D scene, skipping labels that would overlap a more important one.
+# =============================================================================================
+class _LabelLayer(GLGraphicsItem):
+    def __init__(self) -> None:
+        super().__init__()
+        self.labels: list[_Label] = []
+        self.font = QFont("Arial", 8)
+        self.font.setWeight(QFont.Weight.DemiBold)
+        self.bold_font = QFont("Arial", 9)
+        self.bold_font.setBold(True)
+        self.setDepthValue(LABEL_DEPTH)
+
+    def set_labels(self, labels: list[_Label]) -> None:
+        self.labels = sorted(labels, key=lambda label: -label.priority)
+        self.update()
+
+    def paint(self) -> None:
+        if not self.labels:
+            return
+        view = self.view()
+        rect = QRectF(view.rect())
+        to_viewport = QMatrix4x4()
+        to_viewport.viewport(rect.left(), rect.bottom(), rect.width(), -rect.height())
+        mvp = view_projection(view) * self.transform()
+        painter = QPainter(view)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+        )
+        occupied: list[QRectF] = []
+        for label in self.labels:
+            clip = mvp.map(QVector4D(*label.position, 1.0))
+            if clip.w() <= 1e-6:
+                continue  # behind the camera
+            ndc = QVector3D(clip.x() / clip.w(), clip.y() / clip.w(), clip.z() / clip.w())
+            if not label.pinned and (abs(ndc.x()) > 1.05 or abs(ndc.y()) > 1.05 or abs(ndc.z()) > 1.0):
+                continue
+            point = to_viewport.map(ndc).toPointF()
+            font = self.bold_font if label.bold else self.font
+            metrics = QFontMetricsF(font)
+            width = metrics.horizontalAdvance(label.text) + 10
+            height = metrics.height() + 4
+            box = QRectF(point.x() - width / 2, point.y() - height / 2, width, height)
+            if label.pinned:
+                margin = 6.0
+                box.moveLeft(min(max(box.left(), margin), rect.width() - width - margin))
+                box.moveTop(min(max(box.top(), margin), rect.height() - height - margin))
+            if any(box.intersects(other) for other in occupied):
+                continue
+            occupied.append(box.adjusted(-2, -2, 2, 2))
+            painter.setPen(
+                QPen(QColor(label.border), 1.4) if label.border else QPen(QColor(255, 255, 255, 0))
+            )
+            painter.setBrush(QBrush(QColor(255, 255, 255, 228)))
+            painter.drawRoundedRect(box, 3, 3)
+            painter.setFont(font)
+            painter.setPen(QColor(label.color))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label.text)
+        painter.end()
+
+
+# ============================================================================================
+# Class: _SceneCanvas
+# Description: GLViewWidget with click/hover signals, right-button panning and ray casting.
+# ============================================================================================
+class _SceneCanvas(gl.GLViewWidget):
+    clicked = Signal(QPointF)
+    hovered = Signal(QPointF)
+    left = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setBackgroundColor(QColor(BACKGROUND_COLOR))
+        self._press_position: QPointF | None = None
+
+    def paintGL(self) -> None:
+        # Translucent items switch depth writes off; restore it so the frame clear works.
+        GL.glDepthMask(GL.GL_TRUE)
+        super().paintGL()
+
+    def mousePressEvent(self, event) -> None:
+        self._press_position = event.position()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() == Qt.MouseButton.NoButton:
+            self.hovered.emit(event.position())
+            return
+        if event.buttons() == Qt.MouseButton.RightButton:
+            position = event.position()
+            difference = position - getattr(self, "mousePos", position)
+            self.mousePos = position
+            self.pan(difference.x(), difference.y(), 0, relative="view-upright")
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        press = self._press_position
+        self._press_position = None
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and press is not None
+            and (event.position() - press).manhattanLength() < 5
+        ):
+            self.clicked.emit(event.position())
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.left.emit()
+        super().leaveEvent(event)
+
+    def ray(self, position: QPointF) -> tuple[np.ndarray, np.ndarray]:
+        """Origin and direction (world coordinates) of the ray under a widget position."""
+        inverse, _ = view_projection(self).inverted()
+        x = 2.0 * position.x() / max(1, self.width()) - 1.0
+        y = 1.0 - 2.0 * position.y() / max(1, self.height())
+        points = []
+        for depth in (-1.0, 1.0):
+            point = inverse.map(QVector4D(x, y, depth, 1.0))
+            points.append(np.array([point.x(), point.y(), point.z()]) / point.w())
+        return points[0], points[1] - points[0]
+
+
+# ==================================================================================================
+# Class: _TerrainTiles
+# Description: Downloads the same physical map tiles as the 2D map and stitches the ones covering
+#              the scene into a single image, used as the texture of the ground.
+# ==================================================================================================
+class _TerrainTiles(QObject):
+    changed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.network = QNetworkAccessManager(self)
+        self.cache: dict[tuple[int, int, int], QImage] = {}
+        self.pending: dict[QNetworkReply, tuple[int, int, int]] = {}
+        self.requested: set[tuple[int, int, int]] = set()
+        self.area: tuple[int, int, int, int, int] | None = None
+        self.image: QImage | None = None
+        self.tiles_drawn = 0
+        self.version = 0  # changes whenever the stitched image changes
+        self._notify = QTimer(self)
+        self._notify.setSingleShot(True)
+        self._notify.setInterval(250)
+        self._notify.timeout.connect(self.changed.emit)
+
+    def mercator_bounds(self) -> tuple[float, float, float, float] | None:
+        """(left, top, right, bottom) of the stitched image in normalised Mercator."""
+        if self.area is None:
+            return None
+        zoom, x0, y0, x1, y1 = self.area
+        tiles = 2 ** zoom
+        return x0 / tiles, y0 / tiles, (x1 + 1) / tiles, (y1 + 1) / tiles
+
+    def request(self, left: float, top: float, right: float, bottom: float) -> None:
+        """Covers the normalised Mercator rectangle with the most detailed zoom that fits."""
+        zoom = TILE_MAX_ZOOM
+        while zoom > 1 and max(right - left, bottom - top) * TILE_SIZE * 2 ** zoom > TILE_MAX_PIXELS:
+            zoom -= 1
+        tiles = 2 ** zoom
+        x0 = max(0, int(left * tiles))
+        y0 = max(0, int(top * tiles))
+        x1 = min(tiles - 1, int(right * tiles))
+        y1 = min(tiles - 1, int(bottom * tiles))
+        area = (zoom, x0, y0, x1, y1)
+        if area == self.area:
+            return
+        self.area = area
+        self.image = QImage(
+            (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, QImage.Format.Format_RGBA8888
+        )
+        self.image.fill(QColor(GROUND_COLOR))
+        self.tiles_drawn = 0
+        self.version += 1
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                key = (zoom, x, y)
+                if key in self.cache:
+                    self._draw(key, self.cache[key])
+                elif key not in self.requested:
+                    self._download(key)
+        self.changed.emit()
+
+    def _download(self, key: tuple[int, int, int]) -> None:
+        zoom, x, y = key
+        request = QNetworkRequest(QUrl(TILE_URL.format(z=zoom, x=x, y=y)))
+        request.setRawHeader(b"User-Agent", b"PGTA-Trajectory-Sector-Demand/1.0")
+        reply = self.network.get(request)
+        self.pending[reply] = key
+        self.requested.add(key)
+        reply.finished.connect(lambda r=reply: self._finished(r))
+
+    def _finished(self, reply: QNetworkReply) -> None:
+        key = self.pending.pop(reply, None)
+        if key is not None:
+            self.requested.discard(key)
+            image = QImage()
+            if reply.error() == QNetworkReply.NetworkError.NoError and image.loadFromData(
+                bytes(reply.readAll())
+            ):
+                self.cache[key] = image
+                if self._draw(key, image):
+                    self._notify.start()
+        reply.deleteLater()
+
+    def _draw(self, key: tuple[int, int, int], tile: QImage) -> bool:
+        if self.area is None or self.image is None:
+            return False
+        zoom, x0, y0, x1, y1 = self.area
+        tile_zoom, x, y = key
+        if tile_zoom != zoom or not (x0 <= x <= x1 and y0 <= y <= y1):
+            return False
+        painter = QPainter(self.image)
+        painter.drawImage((x - x0) * TILE_SIZE, (y - y0) * TILE_SIZE, tile)
+        painter.end()
+        self.tiles_drawn += 1
+        self.version += 1
+        return True
+
+
+@dataclass
+class _ViewState:
+    primary: list = field(default_factory=list)
+    context: list = field(default_factory=list)
+    flight_level: int = 0
+    statuses: dict[str, str] = field(default_factory=dict)
+    selected: str | None = None
+    entries: list = field(default_factory=list)
+    window: tuple[datetime, datetime] | None = None
+
+
+# ==================================================================================================
+# Class: SectorMap3DView
+# Description: 3D counterpart of SectorMapView with the same public interface (set_sectors,
+#              set_sector_statuses, highlight_sector, fit_to_sectors, zoom_in, zoom_out and the
+#              sector_clicked signal) plus the traffic inputs (set_trajectories, show_entries).
+#              Updates are coalesced and only applied while the view is visible.
+# ==================================================================================================
+class SectorMap3DView(QWidget):
+    sector_clicked = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.state = _ViewState()
+        self.projection: SceneProjection | None = None
+        self.geometry_cache: dict[str, _SectorGeometry] = {}
+        self.sector_items: dict[str, _SectorItems] = {}
+        self.trajectories: list = []
+        self.traffic: TrafficIndex | None = None
+        self.scene_bounds: tuple[float, float, float, float] | None = None
+        self.fitted_bounds: tuple[float, float, float, float] | None = None
+        self.max_level = 0.0
+        self.dirty: set[str] = set()
+        self.hover_position: QPointF | None = None
+        self.traffic_count = 0
+        self.flight_count = 0
+        self.ground_key: tuple | None = None
+        self.terrain_version: int | None = None
+
+        self.update_timer = QTimer(self)
+        self.update_timer.setSingleShot(True)
+        self.update_timer.setInterval(0)
+        self.update_timer.timeout.connect(self.apply_updates)
+        self.hover_timer = QTimer(self)
+        self.hover_timer.setSingleShot(True)
+        self.hover_timer.setInterval(70)
+        self.hover_timer.timeout.connect(self.update_hover)
+
+        self.build_ui()
+        self.build_scene()
+        self.terrain = _TerrainTiles(self)
+        self.terrain.changed.connect(self.update_terrain_texture)
+
+    # ------------------------------------------------------------------
+    # Widgets
+    # ------------------------------------------------------------------
+    def build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
+        self.all_levels_input = QCheckBox("All levels")
+        self.all_levels_input.setChecked(True)
+        self.all_levels_input.setToolTip(
+            "Also draw, in grey, the active sectors that do not reach the selected flight level."
+        )
+        self.level_plane_input = QCheckBox("FL plane")
+        self.level_plane_input.setChecked(True)
+        self.level_plane_input.setToolTip("Show the selected flight level and the sector cut at it.")
+        self.terrain_input = QCheckBox("Terrain")
+        self.terrain_input.setChecked(True)
+        self.terrain_input.setToolTip("Physical map tiles on the ground (needs internet).")
+        self.traffic_input = QCheckBox("Traffic")
+        self.traffic_input.setChecked(True)
+        self.traffic_input.setToolTip("Aircraft positions (SO6) at the start of the window.")
+        self.flights_input = QCheckBox("Sector flights")
+        self.flights_input.setChecked(True)
+        self.flights_input.setToolTip(
+            "Trajectories of the flights entering the selected sector in the window,\n"
+            "with their entry (green) and exit (red) points."
+        )
+        for checkbox, flag in (
+            (self.all_levels_input, "sectors"),
+            (self.level_plane_input, "level"),
+            (self.terrain_input, "ground"),
+            (self.traffic_input, "traffic"),
+            (self.flights_input, "flights"),
+        ):
+            checkbox.toggled.connect(lambda _checked, f=flag: self.mark_dirty(f))
+            toolbar.addWidget(checkbox)
+        toolbar.addSpacing(6)
+        toolbar.addWidget(QLabel("Vertical ×"))
+        self.vertical_scale_input = QSpinBox()
+        self.vertical_scale_input.setRange(1, 60)
+        self.vertical_scale_input.setValue(DEFAULT_VERTICAL_SCALE)
+        self.vertical_scale_input.setToolTip("Vertical exaggeration of the flight levels.")
+        self.vertical_scale_input.valueChanged.connect(lambda _value: self.mark_dirty("scale"))
+        toolbar.addWidget(self.vertical_scale_input)
+        toolbar.addStretch()
+        self.scene_status = QLabel("")
+        self.scene_status.setObjectName("hint")
+        toolbar.addWidget(self.scene_status)
+        top_view_button = QPushButton("Top")
+        top_view_button.setObjectName("mapButton")
+        top_view_button.setToolTip("Look straight down, north up.")
+        top_view_button.clicked.connect(lambda: self.set_view_angle(90.0))
+        tilted_view_button = QPushButton("Tilted")
+        tilted_view_button.setObjectName("mapButton")
+        tilted_view_button.setToolTip("Oblique view from the south.")
+        tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
+        toolbar.addWidget(top_view_button)
+        toolbar.addWidget(tilted_view_button)
+        layout.addLayout(toolbar)
+
+        self.canvas = _SceneCanvas(self)
+        self.canvas.setMinimumHeight(200)
+        self.canvas.clicked.connect(self.canvas_clicked)
+        self.canvas.hovered.connect(self.canvas_hovered)
+        self.canvas.left.connect(self.hover_timer.stop)
+        layout.addWidget(self.canvas, 1)
+
+        footer = QHBoxLayout()
+        hint = QLabel(
+            "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
+        )
+        hint.setObjectName("hint")
+        footer.addWidget(hint)
+        footer.addStretch()
+        self.flight_legend = QLabel(
+            f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
+            f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
+            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Inside sector &nbsp; "
+            f"<span style='color:{CONTEXT_STYLE.edge}'>■</span> Other levels"
+        )
+        self.flight_legend.setObjectName("hint")
+        footer.addWidget(self.flight_legend)
+        layout.addLayout(footer)
+
+    def build_scene(self) -> None:
+        canvas = self.canvas
+        self.ground_item = gl.GLMeshItem(
+            meshdata=gl.MeshData(vertexes=np.zeros((3, 3)), faces=np.array([[0, 1, 2]])),
+            color=_rgba(GROUND_COLOR), smooth=False, glOptions=GROUND_OPTIONS,
+        )
+        self.ground_item.setDepthValue(GROUND_DEPTH)
+        self.terrain_item = gl.GLImageItem(
+            np.zeros((2, 2, 4), dtype=np.ubyte), smooth=True, glOptions=GROUND_OPTIONS
+        )
+        self.terrain_item.setDepthValue(GROUND_DEPTH + 1)
+        self.graticule_item = gl.GLLinePlotItem(mode="lines", glOptions=GROUND_OPTIONS)
+        self.graticule_item.setDepthValue(GROUND_DEPTH + 2)
+        self.footprint_item = gl.GLLinePlotItem(mode="lines", glOptions=GROUND_OPTIONS)
+        self.footprint_item.setDepthValue(GROUND_DEPTH + 3)
+
+        self.level_plane_item = gl.GLMeshItem(
+            meshdata=gl.MeshData(vertexes=np.zeros((3, 3)), faces=np.array([[0, 1, 2]])),
+            color=_rgba(LEVEL_PLANE_COLOR, 0.07), smooth=False, glOptions=TRANSLUCENT_OPTIONS,
+        )
+        self.level_plane_item.setDepthValue(LEVEL_PLANE_DEPTH)
+        self.level_cut_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
+        self.level_cut_item.setDepthValue(OUTLINE_DEPTH + 1)
+
+        self.traffic_item = gl.GLScatterPlotItem(pxMode=True, glOptions=SOLID_OPTIONS)
+        self.traffic_item.setDepthValue(TRAFFIC_DEPTH)
+        self.path_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
+        self.path_item.setDepthValue(TRAFFIC_DEPTH)
+        self.inside_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
+        self.inside_item.setDepthValue(TRAFFIC_DEPTH + 1)
+        self.marker_item = gl.GLScatterPlotItem(pxMode=True, glOptions=SOLID_OPTIONS)
+        self.marker_item.setDepthValue(TRAFFIC_DEPTH + 2)
+
+        self.label_layer = _LabelLayer()
+
+        for item in (
+            self.ground_item, self.terrain_item, self.graticule_item, self.footprint_item,
+            self.level_plane_item, self.level_cut_item, self.traffic_item, self.path_item,
+            self.inside_item, self.marker_item, self.label_layer,
+        ):
+            item.setVisible(False)
+            canvas.addItem(item)
+        self.label_layer.setVisible(True)
+        # Items whose height must follow the vertical exaggeration.
+        self.scaled_items = [
+            self.level_plane_item, self.level_cut_item, self.traffic_item, self.path_item,
+            self.inside_item, self.marker_item, self.label_layer,
+        ]
+
+    # ------------------------------------------------------------------
+    # Public interface (mirrors SectorMapView)
+    # ------------------------------------------------------------------
+    def set_sectors(self, sectors, flight_level: int, context_sectors=None) -> None:
+        primary = list(sectors)
+        names = {sector.name for sector in primary}
+        self.state.primary = primary
+        self.state.context = [
+            sector for sector in (context_sectors or []) if sector.name not in names
+        ]
+        self.state.flight_level = flight_level
+        self.state.statuses = {}
+        self.state.selected = None
+        self.mark_dirty("sectors", "level", "colors", "labels")
+
+    def set_sector_statuses(self, statuses: dict[str, str]) -> None:
+        self.state.statuses = dict(statuses)
+        self.mark_dirty("colors", "labels")
+
+    def highlight_sector(self, sector_name: str | None) -> None:
+        self.state.selected = sector_name
+        self.mark_dirty("colors", "labels", "flights")
+
+    def set_trajectories(self, trajectories) -> None:
+        """New data loaded: forget the cached geometry and the traffic index."""
+        self.trajectories = list(trajectories)
+        self.traffic = None
+        self.projection = None
+        self.geometry_cache.clear()
+        self.fitted_bounds = None
+        self.ground_key = None
+        self.terrain_version = None  # the texture placement depends on the projection
+        for items in self.sector_items.values():
+            self.canvas.removeItem(items.mesh_item)
+            self.canvas.removeItem(items.edge_item)
+        self.sector_items.clear()
+        self.mark_dirty("sectors", "level", "colors", "labels", "traffic", "flights", "ground")
+
+    def show_entries(self, sector_name, entries, start: datetime, end: datetime) -> None:
+        """Window shown in the GUI and the entries of the selected sector in it."""
+        window = (start, end)
+        if window != self.state.window:
+            self.state.window = window
+            self.mark_dirty("traffic")
+        self.state.entries = list(entries) if sector_name else []
+        self.mark_dirty("flights")
+
+    def fit_to_sectors(self) -> None:
+        self.fit_camera(elevation=35.0)
+
+    def zoom_in(self) -> None:
+        self.canvas.opts["distance"] /= 1.18
+        self.canvas.update()
+
+    def zoom_out(self) -> None:
+        self.canvas.opts["distance"] *= 1.18
+        self.canvas.update()
+
+    def set_view_angle(self, elevation: float) -> None:
+        self.canvas.setCameraPosition(elevation=elevation, azimuth=-90.0)
+
+    # ------------------------------------------------------------------
+    # Update scheduling
+    # ------------------------------------------------------------------
+    def mark_dirty(self, *flags: str) -> None:
+        self.dirty.update(flags)
+        if self.isVisible():
+            self.update_timer.start()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self.dirty:
+            self.update_timer.start()
+
+    def apply_updates(self) -> None:
+        if not self.isVisible() or not self.dirty:
+            return
+        dirty, self.dirty = self.dirty, set()
+        if "sectors" in dirty:
+            self.update_sectors()
+            dirty |= {"ground", "level", "colors", "labels", "traffic", "scale"}
+        if self.projection is None:
+            return
+        if "ground" in dirty:
+            self.update_ground()
+        if "level" in dirty or "scale" in dirty:
+            self.update_level_plane()
+        if "colors" in dirty:
+            self.update_colors()
+        if "traffic" in dirty:
+            self.update_traffic()
+        if "flights" in dirty or "traffic" in dirty:
+            self.update_flights()
+        if "labels" in dirty or "level" in dirty:
+            self.update_labels()
+        if "scale" in dirty:
+            self.update_scale()
+        self.update_status_text()
+        self.canvas.update()
+
+    # ------------------------------------------------------------------
+    # Sectors
+    # ------------------------------------------------------------------
+    def displayed_sectors(self) -> list:
+        if self.all_levels_input.isChecked():
+            return self.state.primary + self.state.context
+        return list(self.state.primary)
+
+    def ensure_projection(self, sectors) -> None:
+        if self.projection is not None:
+            return
+        bounds = [
+            volume.polygon.bounds
+            for sector in sectors
+            for volume in sector.volumes
+            if not volume.polygon.is_empty
+        ]
+        if not bounds:
+            return
+        bounds = np.asarray(bounds)
+        self.projection = SceneProjection(
+            (bounds[:, 0].min() + bounds[:, 2].max()) / 2,
+            (bounds[:, 1].min() + bounds[:, 3].max()) / 2,
+        )
+
+    def sector_geometry(self, sector) -> _SectorGeometry | None:
+        cached = self.geometry_cache.get(sector.name)
+        if cached is not None and cached.matches(sector.volumes):
+            return cached
+        projection = self.projection
+        layers = stack_layers(
+            [
+                (projection.project_geometry(volume.polygon), volume.bottom_level, volume.top_level)
+                for volume in sector.volumes
+                if not volume.polygon.is_empty
+            ]
+        )
+        if not layers:
+            return None
+        meshes, picks = [], []
+        for layer in layers:
+            z_bottom = float(projection.z(layer.bottom_level))
+            z_top = float(projection.z(display_top(layer.bottom_level, layer.top_level)))
+            meshes.append(prism_mesh(layer.footprint, z_bottom, z_top))
+            picks.append(PickVolume(sector.name, layer.footprint, z_bottom, z_top))
+        footprint = unary_union([layer.footprint for layer in layers])
+        largest = max(polygon_parts(footprint), key=lambda part: part.area)
+        try:
+            anchor = polylabel(largest, tolerance=0.5)
+        except Exception:
+            anchor = largest.representative_point()
+        geometry = _SectorGeometry(
+            volumes=tuple(sector.volumes),
+            layers=layers,
+            mesh=PrismMesh.concatenate(meshes),
+            pick_volumes=picks,
+            footprint=footprint,
+            bounds=footprint.bounds,
+            bottom_level=layers[0].bottom_level,
+            top_level=max(layer.top_level for layer in layers),
+            label_anchor=(anchor.x, anchor.y),
+            display_top_level=max(
+                display_top(layer.bottom_level, layer.top_level) for layer in layers
+            ),
+        )
+        self.geometry_cache[sector.name] = geometry
+        return geometry
+
+    def update_sectors(self) -> None:
+        displayed = self.displayed_sectors()
+        self.ensure_projection(displayed)
+        if self.projection is None:
+            return
+        wanted: dict[str, _SectorGeometry] = {}
+        for sector in displayed:
+            geometry = self.sector_geometry(sector)
+            if geometry is not None:
+                wanted[sector.name] = geometry
+        for name in list(self.sector_items):
+            if wanted.get(name) is not self.sector_items[name].geometry:
+                items = self.sector_items.pop(name)
+                self.canvas.removeItem(items.mesh_item)
+                self.canvas.removeItem(items.edge_item)
+        for name, geometry in wanted.items():
+            if name in self.sector_items:
+                continue
+            mesh = geometry.mesh
+            mesh_item = gl.GLMeshItem(
+                meshdata=gl.MeshData(
+                    vertexes=mesh.vertices,
+                    faces=mesh.faces,
+                    faceColors=np.zeros((len(mesh.faces), 4), dtype=np.float32),
+                ),
+                smooth=False, computeNormals=False, glOptions=TRANSLUCENT_OPTIONS,
+            )
+            mesh_item.setDepthValue(VOLUME_DEPTH)
+            edge_item = gl.GLLinePlotItem(
+                pos=mesh.edges, mode="lines", antialias=True, glOptions=SOLID_OPTIONS
+            )
+            edge_item.setDepthValue(OUTLINE_DEPTH)
+            self.canvas.addItem(mesh_item)
+            self.canvas.addItem(edge_item)
+            self.sector_items[name] = _SectorItems(geometry, mesh_item, edge_item)
+            self.scale_item(mesh_item)
+            self.scale_item(edge_item)
+
+        if wanted:
+            bounds = np.array([geometry.bounds for geometry in wanted.values()])
+            self.scene_bounds = (
+                float(bounds[:, 0].min()), float(bounds[:, 1].min()),
+                float(bounds[:, 2].max()), float(bounds[:, 3].max()),
+            )
+            self.max_level = max(geometry.display_top_level for geometry in wanted.values())
+        primary_names = [sector.name for sector in self.state.primary]
+        primary_bounds = [
+            wanted[name].bounds for name in primary_names if name in wanted
+        ] or [geometry.bounds for geometry in wanted.values()]
+        if primary_bounds:
+            bounds = np.array(primary_bounds)
+            fit_bounds = (
+                float(bounds[:, 0].min()), float(bounds[:, 1].min()),
+                float(bounds[:, 2].max()), float(bounds[:, 3].max()),
+            )
+            # Re-centre only when the area changes (another centre, new data), not on
+            # every time step, so the camera the user chose is kept while browsing.
+            if self.fitted_bounds is None or not np.allclose(fit_bounds, self.fitted_bounds, atol=1.0):
+                self.fitted_bounds = fit_bounds
+                self.fit_camera(elevation=35.0)
+
+    def style_for(self, name: str) -> _Style:
+        if name not in {sector.name for sector in self.state.primary}:
+            return CONTEXT_STYLE
+        status = self.state.statuses.get(name)
+        if name == self.state.selected:
+            return SELECTED_STYLES.get(status, SELECTED_STYLES[None])
+        style = STATUS_STYLES.get(status, STATUS_STYLES[None])
+        if self.state.selected is not None:
+            style = replace(
+                style,
+                fill_alpha=style.fill_alpha * UNSELECTED_FADE,
+                edge_alpha=style.edge_alpha * UNSELECTED_FADE,
+            )
+        return style
+
+    def update_colors(self) -> None:
+        for name, items in self.sector_items.items():
+            style = self.style_for(name)
+            if items.style == style:
+                continue
+            items.style = style
+            geometry = items.geometry
+            red, green, blue, _ = _rgba(style.fill)
+            colors = np.empty((len(geometry.mesh.shade), 4), dtype=np.float32)
+            colors[:, 0] = red * geometry.mesh.shade
+            colors[:, 1] = green * geometry.mesh.shade
+            colors[:, 2] = blue * geometry.mesh.shade
+            colors[:, 3] = style.fill_alpha
+            meshdata = items.mesh_item.opts["meshdata"]
+            meshdata.setFaceColors(colors)
+            items.mesh_item.meshDataChanged()
+            items.edge_item.setData(color=_rgba(style.edge, style.edge_alpha), width=style.edge_width)
+            # Selected sector drawn last among the volumes so its colour dominates.
+            items.mesh_item.setDepthValue(
+                VOLUME_DEPTH + (2 if name == self.state.selected else 0)
+            )
+
+    def update_labels(self) -> None:
+        if self.projection is None:
+            return
+        labels = []
+        for sector in self.state.primary:
+            geometry = self.geometry_cache.get(sector.name)
+            if geometry is None or sector.name not in self.sector_items:
+                continue
+            selected = sector.name == self.state.selected
+            status = self.state.statuses.get(sector.name)
+            style = self.style_for(sector.name)
+            x, y = geometry.label_anchor
+            area = (geometry.bounds[2] - geometry.bounds[0]) * (geometry.bounds[3] - geometry.bounds[1])
+            labels.append(
+                _Label(
+                    position=(x, y, float(self.projection.z(geometry.display_top_level))),
+                    text=sector.name,
+                    color=style.text,
+                    priority=(1e12 if selected else 0) + (1e9 if status else 0) + area,
+                    bold=selected,
+                    border=style.edge if selected else None,
+                )
+            )
+        if self.level_plane_input.isChecked() and self.scene_bounds is not None:
+            min_x, min_y, _, max_y = self.scene_bounds
+            labels.append(
+                _Label(
+                    position=(
+                        min_x, (min_y + max_y) / 2, float(self.projection.z(self.state.flight_level))
+                    ),
+                    text=f"FL{self.state.flight_level}",
+                    color=LEVEL_PLANE_COLOR,
+                    priority=2e12,
+                    bold=True,
+                    border=LEVEL_PLANE_COLOR,
+                    pinned=True,
+                )
+            )
+        self.label_layer.set_labels(labels)
+
+    # ------------------------------------------------------------------
+    # Ground, flight level plane, vertical scale
+    # ------------------------------------------------------------------
+    def ground_rectangle(self) -> tuple[float, float, float, float] | None:
+        if self.scene_bounds is None:
+            return None
+        min_x, min_y, max_x, max_y = self.scene_bounds
+        margin = GROUND_MARGIN * max(max_x - min_x, max_y - min_y, 1.0)
+        return min_x - margin, min_y - margin, max_x + margin, max_y + margin
+
+    def update_ground(self) -> None:
+        rectangle = self.ground_rectangle()
+        if rectangle is None:
+            return
+        # Called on every sector change (e.g. each time step): only redo it when it changes.
+        key = (
+            rectangle,
+            tuple(sector.name for sector in self.state.primary),
+            self.terrain_input.isChecked(),
+        )
+        if key == self.ground_key:
+            return
+        self.ground_key = key
+        min_x, min_y, max_x, max_y = rectangle
+        self.ground_item.setMeshData(
+            vertexes=np.array(
+                [[min_x, min_y, 0], [max_x, min_y, 0], [max_x, max_y, 0], [min_x, max_y, 0]],
+                dtype=np.float32,
+            ),
+            faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32),
+        )
+        self.ground_item.setVisible(True)
+
+        # Graticule every degree (every 2 degrees over large areas).
+        projection = self.projection
+        corner_mx, corner_my = projection.to_mercator(
+            np.array([min_x, max_x]), np.array([min_y, max_y])
+        )
+        longitudes = np.degrees(corner_mx * 2 * np.pi) - 180.0
+        latitudes = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * corner_my))))
+        step = 1 if max(np.ptp(longitudes), np.ptp(latitudes)) < 25 else 2
+        pairs = []
+        samples = np.linspace(0, 1, 32)
+        for longitude in np.arange(np.ceil(longitudes.min() / step) * step, longitudes.max(), step):
+            lat = latitudes.min() + samples * np.ptp(latitudes)
+            x, y = projection.xy(np.full_like(lat, longitude * 60), lat * 60)
+            pairs.append(_pairs(np.column_stack((x, y, np.zeros_like(x)))))
+        for latitude in np.arange(np.ceil(latitudes.min() / step) * step, latitudes.max(), step):
+            lon = longitudes.min() + samples * np.ptp(longitudes)
+            x, y = projection.xy(lon * 60, np.full_like(lon, latitude * 60))
+            pairs.append(_pairs(np.column_stack((x, y, np.zeros_like(x)))))
+        _set_lines(
+            self.graticule_item,
+            np.concatenate(pairs) if pairs else np.zeros((0, 3)),
+            color=_rgba(GRATICULE_COLOR, 0.35), width=1.0,
+        )
+
+        # Footprints of the coloured sectors projected on the ground.
+        footprints = [
+            self.geometry_cache[sector.name].footprint
+            for sector in self.state.primary
+            if sector.name in self.geometry_cache
+        ]
+        _set_lines(
+            self.footprint_item,
+            np.concatenate([outline_pairs(footprint, 0.0) for footprint in footprints])
+            if footprints else np.zeros((0, 3)),
+            color=_rgba(FOOTPRINT_COLOR, 0.35), width=1.0, antialias=True,
+        )
+
+        if self.terrain_input.isChecked():
+            mx, my = projection.to_mercator(np.array([min_x, max_x]), np.array([max_y, min_y]))
+            self.terrain.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
+            self.update_terrain_texture()
+        else:
+            self.terrain_item.setVisible(False)
+
+    def update_terrain_texture(self) -> None:
+        bounds = self.terrain.mercator_bounds()
+        image = self.terrain.image
+        if (
+            bounds is None or image is None or self.projection is None
+            or not self.terrain_input.isChecked() or self.terrain.tiles_drawn == 0
+        ):
+            self.terrain_item.setVisible(False)
+            return
+        self.terrain_item.setVisible(True)
+        if self.terrain.version == self.terrain_version:
+            return  # the texture already holds this image
+        self.terrain_version = self.terrain.version
+        width, height = image.width(), image.height()
+        pixels = np.frombuffer(image.constBits(), dtype=np.ubyte).reshape(
+            height, image.bytesPerLine()
+        )[:, : width * 4].reshape(height, width, 4)
+        # GLImageItem expects data[x, y] with y growing northwards (row 0 of the image is north).
+        data = np.ascontiguousarray(pixels[::-1].transpose(1, 0, 2))
+        left, top, right, bottom = bounds
+        x0, y_north = self.projection.from_mercator(left, top)
+        x1, y_south = self.projection.from_mercator(right, bottom)
+        self.terrain_item.setData(data)
+        self.terrain_item.resetTransform()
+        self.terrain_item.scale((x1 - x0) / width, (y_north - y_south) / height, 1.0)
+        self.terrain_item.translate(float(x0), float(y_south), 0.0)
+        self.canvas.update()
+
+    def update_level_plane(self) -> None:
+        rectangle = self.ground_rectangle()
+        visible = self.level_plane_input.isChecked() and rectangle is not None
+        self.level_plane_item.setVisible(visible)
+        self.level_cut_item.setVisible(False)
+        if not visible:
+            return
+        min_x, min_y, max_x, max_y = self.scene_bounds
+        z = float(self.projection.z(self.state.flight_level))
+        self.level_plane_item.setMeshData(
+            vertexes=np.array(
+                [[min_x, min_y, z], [max_x, min_y, z], [max_x, max_y, z], [min_x, max_y, z]],
+                dtype=np.float32,
+            ),
+            faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32),
+        )
+        frame = _pairs(
+            np.array(
+                [[min_x, min_y, z], [max_x, min_y, z], [max_x, max_y, z],
+                 [min_x, max_y, z], [min_x, min_y, z]]
+            )
+        )
+        cuts = [frame]
+        for sector in self.state.primary:
+            geometry = self.geometry_cache.get(sector.name)
+            if geometry is None:
+                continue
+            cut = geometry.footprint_at(self.state.flight_level)
+            if cut is not None:
+                cuts.append(outline_pairs(cut, z))
+        pairs = np.concatenate(cuts)
+        colors = np.tile(np.array(_rgba(LEVEL_PLANE_COLOR, 0.85), dtype=np.float32), (len(pairs), 1))
+        colors[: len(frame), 3] = 0.45
+        _set_lines(self.level_cut_item, pairs, color=colors, width=1.6, antialias=True)
+
+    def vertical_scale(self) -> float:
+        return float(self.vertical_scale_input.value())
+
+    def scale_item(self, item) -> None:
+        item.resetTransform()
+        item.scale(1.0, 1.0, self.vertical_scale())
+
+    def update_scale(self) -> None:
+        for item in self.scaled_items:
+            self.scale_item(item)
+        for items in self.sector_items.values():
+            self.scale_item(items.mesh_item)
+            self.scale_item(items.edge_item)
+
+    def fit_camera(self, elevation: float) -> None:
+        bounds = self.fitted_bounds or self.scene_bounds
+        if bounds is None or self.projection is None:
+            return
+        min_x, min_y, max_x, max_y = bounds
+        width = max(max_x - min_x, 1.0)
+        depth = max(max_y - min_y, 1.0)
+        aspect = max(self.canvas.width(), 1) / max(self.canvas.height(), 1)
+        fov = radians(self.canvas.opts["fov"])
+        # The field of view is horizontal: fit the width, and the depth through the aspect ratio.
+        distance = max(width, depth * aspect * 0.75) / (2 * tan(fov / 2)) * 1.3
+        z_middle = float(self.projection.z(self.max_level)) * self.vertical_scale() * 0.3
+        self.canvas.setCameraPosition(
+            pos=QVector3D((min_x + max_x) / 2, (min_y + max_y) / 2, z_middle),
+            distance=distance,
+            elevation=elevation,
+            azimuth=-90.0,
+        )
+
+    # ------------------------------------------------------------------
+    # Traffic
+    # ------------------------------------------------------------------
+    def traffic_index(self) -> TrafficIndex | None:
+        if self.traffic is None and self.trajectories:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self.traffic = TrafficIndex(self.trajectories)
+            finally:
+                QApplication.restoreOverrideCursor()
+        return self.traffic
+
+    def scene_points(self, longitude, latitude, flight_level) -> np.ndarray:
+        x, y = self.projection.xy(longitude, latitude)
+        return np.column_stack((x, y, self.projection.z(flight_level))).astype(np.float32)
+
+    def update_traffic(self) -> None:
+        self.traffic_count = 0
+        if not self.traffic_input.isChecked() or self.state.window is None:
+            self.traffic_item.setVisible(False)
+            return
+        traffic = self.traffic_index()
+        rectangle = self.ground_rectangle()
+        if traffic is None or rectangle is None:
+            self.traffic_item.setVisible(False)
+            return
+        snapshot = traffic.positions_at(self.state.window[0])
+        points = self.scene_points(snapshot.longitude, snapshot.latitude, snapshot.flight_level)
+        min_x, min_y, max_x, max_y = rectangle
+        inside = (
+            (points[:, 0] >= min_x) & (points[:, 0] <= max_x)
+            & (points[:, 1] >= min_y) & (points[:, 1] <= max_y)
+        )
+        self.traffic_count = int(inside.sum())
+        _set_points(
+            self.traffic_item, points[inside], color=_rgba(TRAFFIC_COLOR, 0.85), size=4.5
+        )
+
+    def update_flights(self) -> None:
+        self.flight_count = 0
+        entries = self.state.entries if self.state.selected else []
+        if not self.flights_input.isChecked() or not entries:
+            for item in (self.path_item, self.inside_item, self.marker_item):
+                item.setVisible(False)
+            return
+        traffic = self.traffic_index()
+        if traffic is None:
+            return
+        outside_pairs, inside_pairs, markers, marker_colors = [], [], [], []
+        for entry in entries:
+            path = traffic.path(
+                entry.flight_identifier, entry.entry_time - TRAFFIC_LEAD, entry.exit_time + TRAFFIC_LEAD
+            )
+            inside = traffic.path(entry.flight_identifier, entry.entry_time, entry.exit_time)
+            if len(path):
+                outside_pairs.append(_pairs(self.scene_points(path[:, 0], path[:, 1], path[:, 2])))
+            if len(inside):
+                inside_pairs.append(
+                    _pairs(self.scene_points(inside[:, 0], inside[:, 1], inside[:, 2]))
+                )
+                markers.append(self.scene_points(*inside[0])[0])
+                marker_colors.append(_rgba(ENTRY_COLOR))
+                markers.append(self.scene_points(*inside[-1])[0])
+                marker_colors.append(_rgba(EXIT_COLOR))
+                self.flight_count += 1
+        empty = np.zeros((0, 3))
+        _set_lines(
+            self.path_item, np.concatenate(outside_pairs) if outside_pairs else empty,
+            color=_rgba(FLIGHT_PATH_COLOR, 0.7), width=1.3, antialias=True,
+        )
+        _set_lines(
+            self.inside_item, np.concatenate(inside_pairs) if inside_pairs else empty,
+            color=_rgba(FLIGHT_INSIDE_COLOR, 1.0), width=2.6, antialias=True,
+        )
+        _set_points(
+            self.marker_item, np.array(markers) if markers else empty,
+            color=np.array(marker_colors, dtype=np.float32) if marker_colors else None, size=8.0,
+        )
+
+    def update_status_text(self) -> None:
+        parts = []
+        if self.state.window is not None and self.traffic_input.isChecked():
+            parts.append(f"{self.traffic_count} aircraft at {self.state.window[0]:%H:%M}")
+        if self.state.selected and self.flights_input.isChecked():
+            parts.append(f"{self.flight_count} flights into {self.state.selected}")
+        self.scene_status.setText("  ·  ".join(parts))
+
+    # ------------------------------------------------------------------
+    # Picking
+    # ------------------------------------------------------------------
+    def pick(self, position: QPointF) -> tuple[str, bool] | None:
+        if not self.sector_items:
+            return None
+        origin, direction = self.canvas.ray(position)
+        # Volumes live in unscaled heights: undo the vertical exaggeration on the ray.
+        scale = self.vertical_scale()
+        origin = origin / np.array([1.0, 1.0, scale])
+        direction = direction / np.array([1.0, 1.0, scale])
+        primary = {sector.name for sector in self.state.primary}
+        volumes = [
+            volume
+            for items in self.sector_items.values()
+            for volume in items.geometry.pick_volumes
+        ]
+        # Coloured sectors (the ones in the table) win over grey context sectors.
+        hit = pick_volume(origin, direction, [v for v in volumes if v.sector_name in primary])
+        if hit is not None:
+            return hit[0].sector_name, True
+        hit = pick_volume(origin, direction, [v for v in volumes if v.sector_name not in primary])
+        return (hit[0].sector_name, False) if hit is not None else None
+
+    def canvas_clicked(self, position: QPointF) -> None:
+        hit = self.pick(position)
+        if hit is not None and hit[1]:
+            self.sector_clicked.emit(hit[0])
+
+    def canvas_hovered(self, position: QPointF) -> None:
+        self.hover_position = position
+        self.hover_timer.start()
+
+    def update_hover(self) -> None:
+        position = self.hover_position
+        if position is None:
+            return
+        hit = self.pick(position)
+        if hit is None:
+            QToolTip.hideText()
+            self.canvas.unsetCursor()
+            return
+        name, primary = hit
+        geometry = self.sector_items[name].geometry
+        status = {
+            "overloaded": "Overloaded",
+            "warning": "80–100% capacity",
+        }.get(self.state.statuses.get(name), "Active")
+        lines = [
+            f"<b>{name}</b>",
+            f"{level_text(geometry.bottom_level)} – {level_text(geometry.top_level)}",
+            status if primary else f"Not at FL{self.state.flight_level}",
+        ]
+        QToolTip.showText(self.canvas.mapToGlobal(position.toPoint()), "<br>".join(lines), self.canvas)
+        if primary:
+            self.canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.canvas.unsetCursor()
