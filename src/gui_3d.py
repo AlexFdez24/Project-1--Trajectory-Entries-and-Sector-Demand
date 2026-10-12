@@ -37,6 +37,7 @@ from shapely.ops import polylabel, unary_union
 
 from src.services.scene_3d import (
     PickVolume,
+    mercator,
     PrismMesh,
     SceneProjection,
     SectorLayer,
@@ -102,6 +103,7 @@ TILE_URL = (
 TILE_SIZE = 256
 TILE_MAX_ZOOM = 8
 TILE_MAX_PIXELS = 3072
+WIDE_TILE_MAX_PIXELS = 3072
 
 # Upper limits of FL999 mean "unlimited": draw them up to FL660, the highest real limit.
 UNLIMITED_LEVEL = 999
@@ -110,7 +112,11 @@ DISPLAY_CEILING = 660
 BACKGROUND_COLOR = "#e9eef3"
 GROUND_COLOR = "#dfe5da"
 DEFAULT_VERTICAL_SCALE = 10
+# Detailed tiles cover the sectors plus GROUND_MARGIN; below them a wide, coarser layer
+# (WIDE_GROUND_MARGIN times the sector area on each side) shows the surroundings like the 2D map.
 GROUND_MARGIN = 0.18
+WIDE_GROUND_MARGIN = 2.5
+MAX_GROUND_LATITUDE = 80.0
 TRAFFIC_LEAD = timedelta(minutes=8)
 
 
@@ -385,8 +391,9 @@ class _SceneCanvas(gl.GLViewWidget):
 class _TerrainTiles(QObject):
     changed = Signal()
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, max_pixels: int, parent=None) -> None:
         super().__init__(parent)
+        self.max_pixels = max_pixels
         self.network = QNetworkAccessManager(self)
         self.cache: dict[tuple[int, int, int], QImage] = {}
         self.pending: dict[QNetworkReply, tuple[int, int, int]] = {}
@@ -411,7 +418,7 @@ class _TerrainTiles(QObject):
     def request(self, left: float, top: float, right: float, bottom: float) -> None:
         """Covers the normalised Mercator rectangle with the most detailed zoom that fits."""
         zoom = TILE_MAX_ZOOM
-        while zoom > 1 and max(right - left, bottom - top) * TILE_SIZE * 2 ** zoom > TILE_MAX_PIXELS:
+        while zoom > 1 and max(right - left, bottom - top) * TILE_SIZE * 2 ** zoom > self.max_pixels:
             zoom -= 1
         tiles = 2 ** zoom
         x0 = max(0, int(left * tiles))
@@ -425,7 +432,8 @@ class _TerrainTiles(QObject):
         self.image = QImage(
             (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, QImage.Format.Format_RGBA8888
         )
-        self.image.fill(QColor(GROUND_COLOR))
+        # Transparent until the tiles arrive, so the layer below stays visible meanwhile.
+        self.image.fill(Qt.GlobalColor.transparent)
         self.tiles_drawn = 0
         self.version += 1
         for x in range(x0, x1 + 1):
@@ -511,7 +519,7 @@ class SectorMap3DView(QWidget):
         self.traffic_count = 0
         self.flight_count = 0
         self.ground_key: tuple | None = None
-        self.terrain_version: int | None = None
+        self.terrain_versions: dict[int, int] = {}
 
         self.update_timer = QTimer(self)
         self.update_timer.setSingleShot(True)
@@ -524,8 +532,15 @@ class SectorMap3DView(QWidget):
 
         self.build_ui()
         self.build_scene()
-        self.terrain = _TerrainTiles(self)
-        self.terrain.changed.connect(self.update_terrain_texture)
+        self.terrain_wide = _TerrainTiles(WIDE_TILE_MAX_PIXELS, self)
+        self.terrain = _TerrainTiles(TILE_MAX_PIXELS, self)
+        # Drawn in this order: the coarse wide layer first, the detailed one on top.
+        self.terrain_layers = [
+            (self.terrain_wide, self.terrain_wide_item),
+            (self.terrain, self.terrain_item),
+        ]
+        for tiles, _ in self.terrain_layers:
+            tiles.changed.connect(self.update_terrain_texture)
 
     # ------------------------------------------------------------------
     # Widgets
@@ -621,14 +636,18 @@ class SectorMap3DView(QWidget):
             color=_rgba(GROUND_COLOR), smooth=False, glOptions=GROUND_OPTIONS,
         )
         self.ground_item.setDepthValue(GROUND_DEPTH)
+        self.terrain_wide_item = gl.GLImageItem(
+            np.zeros((2, 2, 4), dtype=np.ubyte), smooth=True, glOptions=GROUND_OPTIONS
+        )
+        self.terrain_wide_item.setDepthValue(GROUND_DEPTH + 1)
         self.terrain_item = gl.GLImageItem(
             np.zeros((2, 2, 4), dtype=np.ubyte), smooth=True, glOptions=GROUND_OPTIONS
         )
-        self.terrain_item.setDepthValue(GROUND_DEPTH + 1)
+        self.terrain_item.setDepthValue(GROUND_DEPTH + 2)
         self.graticule_item = gl.GLLinePlotItem(mode="lines", glOptions=GROUND_OPTIONS)
-        self.graticule_item.setDepthValue(GROUND_DEPTH + 2)
+        self.graticule_item.setDepthValue(GROUND_DEPTH + 3)
         self.footprint_item = gl.GLLinePlotItem(mode="lines", glOptions=GROUND_OPTIONS)
-        self.footprint_item.setDepthValue(GROUND_DEPTH + 3)
+        self.footprint_item.setDepthValue(GROUND_DEPTH + 4)
 
         self.level_plane_item = gl.GLMeshItem(
             meshdata=gl.MeshData(vertexes=np.zeros((3, 3)), faces=np.array([[0, 1, 2]])),
@@ -650,7 +669,8 @@ class SectorMap3DView(QWidget):
         self.label_layer = _LabelLayer()
 
         for item in (
-            self.ground_item, self.terrain_item, self.graticule_item, self.footprint_item,
+            self.ground_item, self.terrain_wide_item, self.terrain_item, self.graticule_item,
+            self.footprint_item,
             self.level_plane_item, self.level_cut_item, self.traffic_item, self.path_item,
             self.inside_item, self.marker_item, self.label_layer,
         ):
@@ -694,7 +714,7 @@ class SectorMap3DView(QWidget):
         self.geometry_cache.clear()
         self.fitted_bounds = None
         self.ground_key = None
-        self.terrain_version = None  # the texture placement depends on the projection
+        self.terrain_versions.clear()  # the texture placement depends on the projection
         for items in self.sector_items.values():
             self.canvas.removeItem(items.mesh_item)
             self.canvas.removeItem(items.edge_item)
@@ -972,16 +992,27 @@ class SectorMap3DView(QWidget):
     # ------------------------------------------------------------------
     # Ground, flight level plane, vertical scale
     # ------------------------------------------------------------------
-    def ground_rectangle(self) -> tuple[float, float, float, float] | None:
+    def ground_rectangle(self, margin: float = GROUND_MARGIN) -> tuple[float, float, float, float] | None:
         if self.scene_bounds is None:
             return None
         min_x, min_y, max_x, max_y = self.scene_bounds
-        margin = GROUND_MARGIN * max(max_x - min_x, max_y - min_y, 1.0)
+        margin = margin * max(max_x - min_x, max_y - min_y, 1.0)
         return min_x - margin, min_y - margin, max_x + margin, max_y + margin
+
+    def wide_ground_rectangle(self) -> tuple[float, float, float, float] | None:
+        """Area of the coarse background map, kept away from the Mercator poles."""
+        rectangle = self.ground_rectangle(WIDE_GROUND_MARGIN)
+        if rectangle is None or self.projection is None:
+            return None
+        min_x, min_y, max_x, max_y = rectangle
+        _, limits = mercator(0.0, np.array([-MAX_GROUND_LATITUDE, MAX_GROUND_LATITUDE]))
+        _, (south, north) = self.projection.from_mercator(0.0, limits)
+        return min_x, max(min_y, float(south)), max_x, min(max_y, float(north))
 
     def update_ground(self) -> None:
         rectangle = self.ground_rectangle()
-        if rectangle is None:
+        wide = self.wide_ground_rectangle()
+        if rectangle is None or wide is None:
             return
         # Called on every sector change (e.g. each time step): only redo it when it changes.
         key = (
@@ -992,7 +1023,7 @@ class SectorMap3DView(QWidget):
         if key == self.ground_key:
             return
         self.ground_key = key
-        min_x, min_y, max_x, max_y = rectangle
+        min_x, min_y, max_x, max_y = wide
         self.ground_item.setMeshData(
             vertexes=np.array(
                 [[min_x, min_y, 0], [max_x, min_y, 0], [max_x, max_y, 0], [min_x, max_y, 0]],
@@ -1002,14 +1033,15 @@ class SectorMap3DView(QWidget):
         )
         self.ground_item.setVisible(True)
 
-        # Graticule every degree (every 2 degrees over large areas).
+        # Graticule over the whole ground: every 1, 2 or 5 degrees depending on its size.
         projection = self.projection
         corner_mx, corner_my = projection.to_mercator(
             np.array([min_x, max_x]), np.array([min_y, max_y])
         )
         longitudes = np.degrees(corner_mx * 2 * np.pi) - 180.0
         latitudes = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * corner_my))))
-        step = 1 if max(np.ptp(longitudes), np.ptp(latitudes)) < 25 else 2
+        extent = max(np.ptp(longitudes), np.ptp(latitudes))
+        step = 1 if extent < 25 else 2 if extent < 50 else 5
         pairs = []
         samples = np.linspace(0, 1, 32)
         for longitude in np.arange(np.ceil(longitudes.min() / step) * step, longitudes.max(), step):
@@ -1040,25 +1072,30 @@ class SectorMap3DView(QWidget):
         )
 
         if self.terrain_input.isChecked():
-            mx, my = projection.to_mercator(np.array([min_x, max_x]), np.array([max_y, min_y]))
-            self.terrain.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
-            self.update_terrain_texture()
-        else:
-            self.terrain_item.setVisible(False)
+            for (tiles, _), area in zip(self.terrain_layers, (wide, rectangle)):
+                left, right, north, south = area[0], area[2], area[3], area[1]
+                mx, my = projection.to_mercator(np.array([left, right]), np.array([north, south]))
+                tiles.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
+        self.update_terrain_texture()
 
     def update_terrain_texture(self) -> None:
-        bounds = self.terrain.mercator_bounds()
-        image = self.terrain.image
+        for tiles, item in self.terrain_layers:
+            self.update_terrain_layer(tiles, item)
+        self.canvas.update()
+
+    def update_terrain_layer(self, tiles: _TerrainTiles, item) -> None:
+        bounds = tiles.mercator_bounds()
+        image = tiles.image
         if (
             bounds is None or image is None or self.projection is None
-            or not self.terrain_input.isChecked() or self.terrain.tiles_drawn == 0
+            or not self.terrain_input.isChecked() or tiles.tiles_drawn == 0
         ):
-            self.terrain_item.setVisible(False)
+            item.setVisible(False)
             return
-        self.terrain_item.setVisible(True)
-        if self.terrain.version == self.terrain_version:
+        item.setVisible(True)
+        if self.terrain_versions.get(id(tiles)) == tiles.version:
             return  # the texture already holds this image
-        self.terrain_version = self.terrain.version
+        self.terrain_versions[id(tiles)] = tiles.version
         width, height = image.width(), image.height()
         pixels = np.frombuffer(image.constBits(), dtype=np.ubyte).reshape(
             height, image.bytesPerLine()
@@ -1068,11 +1105,10 @@ class SectorMap3DView(QWidget):
         left, top, right, bottom = bounds
         x0, y_north = self.projection.from_mercator(left, top)
         x1, y_south = self.projection.from_mercator(right, bottom)
-        self.terrain_item.setData(data)
-        self.terrain_item.resetTransform()
-        self.terrain_item.scale((x1 - x0) / width, (y_north - y_south) / height, 1.0)
-        self.terrain_item.translate(float(x0), float(y_south), 0.0)
-        self.canvas.update()
+        item.setData(data)
+        item.resetTransform()
+        item.scale((x1 - x0) / width, (y_north - y_south) / height, 1.0)
+        item.translate(float(x0), float(y_south), 0.0)
 
     def update_level_plane(self) -> None:
         rectangle = self.ground_rectangle()
@@ -1164,7 +1200,7 @@ class SectorMap3DView(QWidget):
             self.traffic_item.setVisible(False)
             return
         traffic = self.traffic_index()
-        rectangle = self.ground_rectangle()
+        rectangle = self.wide_ground_rectangle()  # aircraft over the whole visible map
         if traffic is None or rectangle is None:
             self.traffic_item.setVisible(False)
             return
