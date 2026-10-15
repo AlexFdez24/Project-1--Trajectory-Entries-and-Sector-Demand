@@ -550,6 +550,9 @@ class MainWindow(QMainWindow):
         self.entry_delay_timer.setSingleShot(True)
         self.entry_delay_timer.setInterval(350)
         self.entry_delay_timer.timeout.connect(self.start_entry_calculation)
+        self.playback_timer = QTimer(self)
+        self.playback_timer.setInterval(800)
+        self.playback_timer.timeout.connect(self.advance_playback)
         self.trajectory_bounds: tuple[datetime, datetime] | None = None
         self.current_sector_name: str | None = None
         self.capacities = []
@@ -616,6 +619,7 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return nav
     def show_files_page(self) -> None:
+        self.stop_playback()
         self.pages.setCurrentWidget(self.files_page)
         self.files_button.setChecked(True)
     def show_overview_page(self) -> None:
@@ -623,6 +627,7 @@ class MainWindow(QMainWindow):
         self.overview_button.setChecked(True)
 
     def show_entries_page(self) -> None:
+        self.stop_playback()
         self.pages.setCurrentWidget(self.entries_page)
         self.entries_button.setChecked(True)
 
@@ -997,16 +1002,23 @@ class MainWindow(QMainWindow):
         timeline_layout.setContentsMargins(16, 10, 16, 10)
         previous_button = QPushButton("◀")
         next_button = QPushButton("▶")
+        self.play_button = QPushButton("▶ Play")
+        self.play_button.setObjectName("playButton")
+        self.play_button.setToolTip("Play or pause the time simulation (one Step every 0.8 s).")
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self.toggle_playback)
         self.time_label = QLabel("10:00")
         self.time_label.setObjectName("timeLabel")
         self.time_slider = QSlider(Qt.Horizontal)
         self.time_slider.setRange(0, 24 * 60 - 1)
         self.time_slider.setValue(10 * 60)
         self.time_slider.valueChanged.connect(self.update_time)
+        self.time_slider.sliderPressed.connect(self.stop_playback)
         self.update_timeline_step(self.step_input.value())
         previous_button.clicked.connect(lambda: self.change_time(-1))
         next_button.clicked.connect(lambda: self.change_time(1))
         timeline_layout.addWidget(previous_button)
+        timeline_layout.addWidget(self.play_button)
         timeline_layout.addWidget(next_button)
         timeline_layout.addSpacing(12)
         timeline_layout.addWidget(self.time_label)
@@ -1090,6 +1102,8 @@ class MainWindow(QMainWindow):
     def load_data(self) -> None:
         if self.entry_thread is not None:
             return
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self._data_ready = False
         self.entry_delay_timer.stop()
         required = [key for key, (_, _, is_required) in FILE_TYPES.items() if is_required]
@@ -1243,6 +1257,8 @@ class MainWindow(QMainWindow):
     def entry_parameters_changed(self, *args) -> None:
         if not self._data_ready:
             return
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self.entries = []
         self.entry_index = None
         self.export_entries_button.setEnabled(False)
@@ -1302,6 +1318,7 @@ class MainWindow(QMainWindow):
     def entries_calculated(self, entries: list) -> None:
         self.entries = entries
         self.entry_index = EntryWindowIndex(entries)
+        self.play_button.setEnabled(True)
         self.entry_progress.setValue(100)
         QTimer.singleShot(700, self.hide_completed_entry_progress)
         self.export_entries_button.setEnabled(bool(entries))
@@ -1325,6 +1342,8 @@ class MainWindow(QMainWindow):
             self.entry_progress.hide()
 
     def entries_failed(self, message: str) -> None:
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self.entry_progress.hide()
         self.load_progress.setRange(0, 100)
         self.load_progress_label.setText("Entry calculation failed")
@@ -1628,6 +1647,38 @@ class MainWindow(QMainWindow):
             self.time_slider.setValue(snapped)
         else:
             self.update_time(current)
+    def toggle_playback(self) -> None:
+        """Play or pause the selected day's timeline using the current Step."""
+        if self.playback_timer.isActive():
+            self.stop_playback()
+            return
+        if not self._data_ready or self.entry_index is None:
+            return
+        step = self.step_input.value()
+        last_time = (self.time_slider.maximum() // step) * step
+        if self.time_slider.value() >= last_time:
+            self.time_slider.setValue(0)
+        self.playback_timer.start()
+        self.play_button.setText("⏸ Pause")
+
+    def stop_playback(self) -> None:
+        self.playback_timer.stop()
+        if hasattr(self, "play_button"):
+            self.play_button.setText("▶ Play")
+
+    def advance_playback(self) -> None:
+        """Advance one time step and refresh map and entry counts via the slider."""
+        step = self.step_input.value()
+        current = self.time_slider.value()
+        last_time = (self.time_slider.maximum() // step) * step
+        if current >= last_time:
+            self.stop_playback()
+            return
+        next_time = min(current + step, last_time)
+        self.time_slider.setValue(next_time)
+        if next_time >= last_time:
+            self.stop_playback()
+
     def change_time(self, direction: int) -> None:
         step = self.step_input.value()
         value = self.time_slider.value() + direction * step
@@ -1647,6 +1698,7 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{hours:02d}:{mins:02d}")
         self.refresh_active_sectors()
     def closeEvent(self, event) -> None:
+        self.stop_playback()
         if self.entry_thread is not None and self.entry_thread.isRunning():
             self.entry_thread.wait()
         super().closeEvent(event)
@@ -1783,6 +1835,20 @@ class MainWindow(QMainWindow):
             }
             QPushButton#primaryButton:hover {
                 background: #1d4ed8;
+            }
+            QPushButton#playButton {
+                color: white;
+                background: #2563eb;
+                border: none;
+                padding: 7px 15px;
+                font-weight: 600;
+            }
+            QPushButton#playButton:hover {
+                background: #1d4ed8;
+            }
+            QPushButton#playButton:disabled {
+                background: #aeb8ca;
+                color: #ffffff;
             }
             QPushButton#browseButton {
                 min-width: 80px;
