@@ -8,7 +8,7 @@ from src.gui import MainWindow
 def main() -> None:
     app = QApplication(sys.argv)
     window = MainWindow()
-    window.show()
+    window.showMaximized()
     sys.exit(app.exec())
 
 
