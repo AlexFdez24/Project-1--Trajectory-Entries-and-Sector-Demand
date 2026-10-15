@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 from shapely.ops import polylabel, unary_union
 from src.services.airspace_builder import build_airspace
-from src.services.demand_calculator import EntryWindowIndex
+from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 from src.services.entry_exporter import export_entries_csv
 from src.services.trajectory_entry_detector import detect_entries
 from src.parsers.accs_parser import parse_accs
@@ -145,6 +145,8 @@ class SectorMapView(QGraphicsView):
         super().__init__(parent)
         self.map_scene = QGraphicsScene(self)
         self.setScene(self.map_scene)
+        world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
+        self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -156,6 +158,7 @@ class SectorMapView(QGraphicsView):
         self.label_positions: dict[str, QPointF] = {}
         self.selected_sector: str | None = None
         self.sector_statuses: dict[str, str] = {}
+        self.overlays_visible = True
         self.map_rect = QRectF()
         self.zoom_level = 0
         self.tile_cache: dict[tuple[int, int, int], QPixmap] = {}
@@ -300,15 +303,49 @@ class SectorMapView(QGraphicsView):
                     self.selected_pen(name) if name == self.selected_sector else self.normal_pen()
                 )
                 item.setBrush(self.status_brush(name, selected=name == self.selected_sector))
-    def set_sectors(self, sectors, flight_level: int) -> None:
-        self.map_scene.clear()
-        self.tile_items = {}
-        self.pending_tiles = {}
+    def set_sector_overlays_visible(self, visible: bool) -> None:
+        """Hide the sector shapes/labels without changing the basemap or Fit."""
+        self.overlays_visible = visible
+        for items in self.sector_items.values():
+            for item in items:
+                item.setVisible(visible)
+        for label in self.sector_labels.values():
+            label.setVisible(visible)
+
+    def reference_bounds(self, sectors, flight_level: int) -> list[tuple[float, float, float, float]]:
+        """Get map bounds from inactive sectors, without drawing their polygons."""
+        bounds = []
+        for sector in sectors:
+            for volume in getattr(sector, "volumes", []):
+                if not volume.contains_level(flight_level):
+                    continue
+                try:
+                    min_lon, min_lat, max_lon, max_lat = volume.polygon.bounds
+                    p1 = self.world_point(min_lon, min_lat)
+                    p2 = self.world_point(max_lon, max_lat)
+                    bounds.append((
+                        min(p1.x(), p2.x()), min(p1.y(), p2.y()),
+                        max(p1.x(), p2.x()), max(p1.y(), p2.y()),
+                    ))
+                except Exception:
+                    continue
+        return bounds
+
+    def set_sectors(self, sectors, flight_level: int, reference_sectors=None) -> None:
+        # Remove only sector graphics. Keep map tiles and in-flight requests so
+        # an empty time interval cannot leave a stray tile or a blank scene.
+        for items in self.sector_items.values():
+            for item in items:
+                self.map_scene.removeItem(item)
+        for label in self.sector_labels.values():
+            self.map_scene.removeItem(label)
         self.sector_items = {}
         self.sector_labels = {}
         self.label_positions = {}
         self.selected_sector = None
         self.sector_statuses = {}
+        self.overlays_visible = True
+
         sector_geometries = []
         bounds = []
         for sector in sectors:
@@ -320,16 +357,19 @@ class SectorMapView(QGraphicsView):
                 min_lon, min_lat, max_lon, max_lat = geometry.bounds
                 p1 = self.world_point(min_lon, min_lat)
                 p2 = self.world_point(max_lon, max_lat)
-                bounds.append(
-                    (
-                        min(p1.x(), p2.x()),
-                        min(p1.y(), p2.y()),
-                        max(p1.x(), p2.x()),
-                        max(p1.y(), p2.y()),
-                    )
-                )
+                bounds.append((
+                    min(p1.x(), p2.x()), min(p1.y(), p2.y()),
+                    max(p1.x(), p2.x()), max(p1.y(), p2.y()),
+                ))
             except Exception:
-                pass
+                continue
+
+        # If no sector is active at this time, keep the previous fitted area.
+        # On the first such interval, use the closest operational configuration
+        # as a geographic reference, but do not display its sector shapes.
+        if not bounds and self.map_rect.isEmpty() and reference_sectors:
+            bounds = self.reference_bounds(reference_sectors, flight_level)
+
         if bounds:
             min_x = min(value[0] for value in bounds)
             min_y = min(value[1] for value in bounds)
@@ -344,12 +384,12 @@ class SectorMapView(QGraphicsView):
                 width + 2 * padding,
                 height + 2 * padding,
             )
-            world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
-            self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
-            self.load_background_tiles(self.map_rect)
-        else:
-            self.map_rect = QRectF()
-            self.map_scene.setSceneRect(QRectF(-1, -1, 2, 2))
+        elif self.map_rect.isEmpty():
+            # The loaded data contains no sector geometry at this flight level.
+            self.map_rect = self.europe_rect()
+
+        self.load_background_tiles(self.map_rect)
+
         label_candidates = []
         for sector, geometry in sector_geometries:
             for polygon in self.polygon_geometries(geometry):
@@ -392,10 +432,10 @@ class SectorMapView(QGraphicsView):
             label.setZValue(20)
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
-        if bounds:
-            # Automatically fit the view to the sectors currently displayed.
-            # This is the same view obtained by pressing the Fit button.
-            self.fit_to_sectors()
+
+        # The default view and Fit now use the same rectangle, even if there
+        # are no polygons in the current window.
+        self.fit_to_sectors()
     def load_background_tiles(self, rect: QRectF) -> None:
         z = self.TILE_ZOOM
         max_tile = (2 ** z) - 1
@@ -458,6 +498,8 @@ class SectorMapView(QGraphicsView):
         item.setZValue(-100)
         self.tile_items[key] = item
     def ensure_selected_label(self, sector_name: str) -> None:
+        if not self.overlays_visible:
+            return
         if sector_name in self.sector_labels:
             return
         position = self.label_positions.get(sector_name)
@@ -516,7 +558,6 @@ class SectorMapView(QGraphicsView):
         self.resetTransform()
         self.fitInView(self.map_rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.zoom_level = 0
-        self.load_visible_tiles()
         self.load_visible_tiles()
     def zoom_in(self) -> None:
         if self.zoom_level < 12:
@@ -919,6 +960,9 @@ class MainWindow(QMainWindow):
         self.sector_table.setHorizontalHeaderLabels(["Sector", "Entries", "Capacity"])
         self.sector_table.horizontalHeaderItem(1).setToolTip(
             "Entries within the selected time window, at all flight levels."
+        )
+        self.sector_table.horizontalHeaderItem(2).setToolTip(
+            "Capacity for the selected Window, calculated from the hourly CSV capacity."
         )
         self.sector_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.sector_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -1395,6 +1439,13 @@ class MainWindow(QMainWindow):
         start = self.selected_datetime()
         return start, start + timedelta(minutes=self.window_input.value())
 
+    def window_capacity(self, sector_name: str) -> float | None:
+        """Scale the CSV hourly capacity to the selected Window (in minutes)."""
+        hourly_capacity = self.capacity_by_sector.get(sector_name)
+        if hourly_capacity is None:
+            return None
+        return scaled_capacity(hourly_capacity, self.window_input.value())
+
     def refresh_entry_counts(self, *args) -> None:
         if not hasattr(self, "sector_table"):
             return
@@ -1416,6 +1467,26 @@ class MainWindow(QMainWindow):
             self.sector_table.setItem(
                 row, 1, QTableWidgetItem("-" if count is None else str(count))
             )
+            # Update the displayed capacity whenever Window changes, even if
+            # there are no entries yet. Demand and map colours already use
+            # the same scaled capacity in EntryWindowIndex.demand_for_window.
+            capacity = self.window_capacity(item.text())
+            self.sector_table.setItem(
+                row, 2, QTableWidgetItem("-" if capacity is None else f"{capacity:g}")
+            )
+        # If the chosen window has no entries in any visible sector, show only
+        # the geographic basemap, preserving the fitted sector-area bounds.
+        # While calculations are pending, keep any active sectors visible.
+        has_entries = self.entry_index is None
+        if self.entry_index is not None:
+            has_entries = any(
+                self.entry_index.count(
+                    self.sector_table.item(row, 0).text(), start, end
+                ) > 0
+                for row in range(self.sector_table.rowCount())
+                if self.sector_table.item(row, 0) is not None
+            )
+        self.sector_map.set_sector_overlays_visible(has_entries)
         self.update_sector_status_colors()
         self.update_selected_sector()
 
@@ -1498,25 +1569,27 @@ class MainWindow(QMainWindow):
         self.entry_sector_input.blockSignals(True)
         self.entry_sector_input.setCurrentText(sector)
         self.entry_sector_input.blockSignals(False)
-        capacity = self.capacity_by_sector.get(sector)
+        hourly_capacity = self.capacity_by_sector.get(sector)
+        capacity = self.window_capacity(sector)
         start, end = self.window_bounds()
         sector_entries = (
             self.entry_index.for_sector(sector, start, end)
             if self.entry_index is not None else []
         )
         count_text = str(len(sector_entries)) if self.entry_index is not None else "-"
-        capacity_text = str(capacity) if capacity is not None else "-"
+        capacity_text = f"{capacity:g}" if capacity is not None else "-"
         used_text = "-"
-        if capacity is not None and capacity > 0 and self.entry_index is not None:
+        if hourly_capacity is not None and hourly_capacity > 0 and self.entry_index is not None:
             demand = self.entry_index.demand_for_window(
-                sector, start, end, capacity
+                sector, start, end, hourly_capacity
             )
             used_text = f"{demand.demand / demand.capacity * 100:.1f}%"
 
         self.selected_sector.setText(sector)
         self.sector_info.setText(
             f"Map level: FL{self.flight_level_input.value()}\n"
-            f"Entries: {count_text}\nCapacity: {capacity_text} /h\n"
+            f"Entries: {count_text}\n"
+            f"Capacity ({self.window_input.value()} min): {capacity_text}\n"
             f"Capacity used: {used_text}"
         )
         self.sector_map.highlight_sector(sector)
@@ -1571,6 +1644,38 @@ class MainWindow(QMainWindow):
             minutes // 60,
             minutes % 60,
         )
+    def map_reference_sectors(self, moment: datetime, acc_name: str | None, flight_level: int):
+        """Use sectors from the nearest opening period for an initially empty map."""
+        if self.airspace is None:
+            return []
+        periods = [
+            period for period in self.airspace.opening_periods
+            if acc_name is None or period.acc_name == acc_name
+        ]
+        periods.sort(key=lambda period: (
+            0 if period.contains(moment) else min(
+                abs((period.start - moment).total_seconds()),
+                abs((period.end - moment).total_seconds()),
+            )
+        ))
+        for period in periods:
+            configuration = self.airspace.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+            if configuration is None:
+                continue
+            reference = []
+            for name in configuration.sector_names:
+                sector = self.airspace.operational_sector(name)
+                if sector is not None and any(
+                    volume.contains_level(flight_level)
+                    for volume in sector.volumes
+                ):
+                    reference.append(sector)
+            if reference:
+                return reference
+        return []
+
     def refresh_active_sectors(self, *args) -> None:
         if self.airspace is None:
             return
@@ -1592,13 +1697,13 @@ class MainWindow(QMainWindow):
         self.sector_table.clearSelection()
         self.sector_table.setRowCount(len(visible_sectors))
         for row, sector in enumerate(visible_sectors):
-            capacity = self.capacity_by_sector.get(sector.name)
+            capacity = self.window_capacity(sector.name)
             self.sector_table.setItem(row, 0, QTableWidgetItem(sector.name))
             self.sector_table.setItem(row, 1, QTableWidgetItem("-"))
             self.sector_table.setItem(
                 row,
                 2,
-                QTableWidgetItem("-" if capacity is None else str(capacity)),
+                QTableWidgetItem("-" if capacity is None else f"{capacity:g}"),
             )
         self.sector_table.blockSignals(False)
         self.entry_sector_input.blockSignals(True)
@@ -1607,7 +1712,10 @@ class MainWindow(QMainWindow):
         self.entry_sector_input.setCurrentIndex(-1)
         self.entry_sector_input.blockSignals(False)
         self.filter_sector_table(self.sector_search.text())
-        self.sector_map.set_sectors(visible_sectors, flight_level)
+        reference_sectors = None
+        if not visible_sectors and self.sector_map.map_rect.isEmpty():
+            reference_sectors = self.map_reference_sectors(moment, acc_name, flight_level)
+        self.sector_map.set_sectors(visible_sectors, flight_level, reference_sectors)
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
         self.sector_table.clearSelection()
