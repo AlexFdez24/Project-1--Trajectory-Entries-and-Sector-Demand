@@ -875,76 +875,134 @@ class TestDetectEntries:
         )
 
 
-    def test_valid_entry_is_followed_after_sector_deactivates(
+    def test_entry_is_closed_when_sector_deactivates(
         self,
         airspace,
     ):
-
+        # CS_1 is open until 20:00. The aircraft enters at 19:59:45 and leaves
+        # the volume at 20:00:10, but the sector closes first: the exit is the
+        # deactivation, 20:00:00.
         seg1 = _seg(
-            lon_begin=-5.0,
-            lat_begin=8.0,
-            fl_begin=300.0,
-            lon_end=5.0,
-            lat_end=8.0,
-            fl_end=300.0,
-            t_begin=time(
-                19, 59, 40
-            ),
-            t_end=time(
-                19, 59, 50
-            ),
+            lon_begin=-5.0, lat_begin=8.0, fl_begin=300.0,
+            lon_end=5.0, lat_end=8.0, fl_end=300.0,
+            t_begin=time(19, 59, 40), t_end=time(19, 59, 50),
+        )
+        seg2 = _seg(
+            lon_begin=5.0, lat_begin=8.0, fl_begin=300.0,
+            lon_end=-5.0, lat_end=8.0, fl_end=300.0,
+            t_begin=time(19, 59, 50), t_end=time(20, 0, 30),
         )
 
+        result = detect_entries([_traj([seg1, seg2])], airspace)
+
+        cs_entries = [e for e in result if e.sector_name == "CS_1"]
+        assert len(cs_entries) == 1
+        entry = cs_entries[0]
+        assert entry.entry_time == datetime(2014, 2, 6, 19, 59, 45)
+        assert entry.exit_time == datetime(2014, 2, 6, 20, 0, 0)
+        assert entry.duration_seconds == pytest.approx(15.0)
+
+
+    def test_sector_split_closes_big_sector_and_ignores_piece(
+        self,
+        airspace,
+    ):
+        # At 20:00 the big sector CS_1 closes and its piece ES_1 opens while
+        # the aircraft is inside it (a split in mid-flight). CS_1 ends at the
+        # deactivation; ES_1 gets no entry because no border was crossed.
+        seg1 = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(19, 59, 40), t_end=time(19, 59, 50),
+        )
         seg2 = _seg(
-            lon_begin=5.0,
-            lat_begin=8.0,
-            fl_begin=300.0,
-            lon_end=-5.0,
-            lat_end=8.0,
-            fl_end=300.0,
-            t_begin=time(
-                19, 59, 50
-            ),
-            t_end=time(
-                20, 0, 30
-            ),
+            lon_begin=5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=25.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(19, 59, 50), t_end=time(20, 0, 30),
+        )
+
+        result = detect_entries([_traj([seg1, seg2])], airspace)
+
+        cs_entries = [e for e in result if e.sector_name == "CS_1"]
+        assert len(cs_entries) == 1
+        assert cs_entries[0].entry_time == datetime(2014, 2, 6, 19, 59, 45)
+        assert cs_entries[0].exit_time == datetime(2014, 2, 6, 20, 0, 0)
+        assert [e for e in result if e.sector_name == "ES_1"] == []
+
+
+    def test_no_new_entry_when_sector_reopens_with_aircraft_inside(
+        self,
+        airspace,
+    ):
+        # ES_1 is open until 12:00 and again from 20:00. The aircraft enters at
+        # 11:59:45 and is still inside when ES_1 opens again: one entry only,
+        # cut at 12:00, and nothing when the sector reopens.
+        seg1 = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(11, 59, 40), t_end=time(11, 59, 50),
+        )
+        seg2 = _seg(
+            lon_begin=5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=6.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(11, 59, 50), t_end=time(20, 0, 10),
+        )
+        seg3 = _seg(
+            lon_begin=6.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=25.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(20, 0, 10), t_end=time(20, 0, 29),
+        )
+
+        result = detect_entries([_traj([seg1, seg2, seg3])], airspace)
+
+        es_entries = [e for e in result if e.sector_name == "ES_1"]
+        assert len(es_entries) == 1
+        assert es_entries[0].entry_time == datetime(2014, 2, 6, 11, 59, 45)
+        assert es_entries[0].exit_time == datetime(2014, 2, 6, 12, 0, 0)
+
+
+    def test_reentry_is_not_merged_across_a_deactivation(
+        self,
+        airspace,
+    ):
+        # Two visits to ES_1, one before it closes at 12:00 and one after it
+        # opens again at 20:00. Even with a huge re-entry time they stay as
+        # two entries, because they belong to different open periods.
+        seg1 = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(11, 59, 40), t_end=time(11, 59, 50),
+        )
+        seg2 = _seg(
+            lon_begin=5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=-5.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(11, 59, 50), t_end=time(12, 0, 0),
+        )
+        seg3 = _seg(
+            lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=-6.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(12, 0, 0), t_end=time(20, 0, 0),
+        )
+        seg4 = _seg(
+            lon_begin=-6.0, lat_begin=5.0, fl_begin=100.0,
+            lon_end=5.0, lat_end=5.0, fl_end=100.0,
+            t_begin=time(20, 0, 0), t_end=time(20, 0, 11),
         )
 
         result = detect_entries(
-            [_traj(
-                [seg1, seg2]
-            )],
+            [_traj([seg1, seg2, seg3, seg4])],
             airspace,
+            reentry_time_seconds=40000,
         )
 
-        cs_entries = [
-            entry
-            for entry in result
-            if entry.sector_name
-            == "CS_1"
-        ]
-
-        assert len(
-            cs_entries
-        ) == 1
-
-        entry = cs_entries[0]
-
-        assert (
-            entry.entry_time
-            == datetime(
-                2014, 2, 6,
-                19, 59, 45,
-            )
+        es_entries = sorted(
+            (e for e in result if e.sector_name == "ES_1"),
+            key=lambda e: e.entry_time,
         )
-
-        assert (
-            entry.exit_time
-            == datetime(
-                2014, 2, 6,
-                20, 0, 10,
-            )
-        )
+        assert len(es_entries) == 2
+        assert es_entries[0].entry_time == datetime(2014, 2, 6, 11, 59, 45)
+        assert es_entries[0].exit_time == datetime(2014, 2, 6, 11, 59, 55)
+        assert es_entries[1].entry_time == datetime(2014, 2, 6, 20, 0, 6)
 
 
     def test_multiple_flights(
