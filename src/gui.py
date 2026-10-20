@@ -94,6 +94,18 @@ class StatusColourSelectionDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
+def centered_table_item(value: str) -> QTableWidgetItem:
+    """Make all data cells consistent in Overview and Entry details."""
+    item = QTableWidgetItem(value)
+    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    return item
+
+
+def format_capacity(value: float | None) -> str:
+    """Show no more than one decimal, without a redundant trailing zero."""
+    return "-" if value is None else f"{value:.1f}".rstrip("0").rstrip(".")
+
+
 class EntriesThread(QThread):
     progress = Signal(int)
 
@@ -804,7 +816,7 @@ class SectorInfoCard(QFrame):
         self.level_label.setText(f"FL{flight_level}")
         self.capacity_caption.setText(f"Capacity · {window_minutes} min")
         self.entries_value.setText("-" if entries is None else str(entries))
-        self.capacity_value.setText("-" if capacity is None else f"{capacity:g}")
+        self.capacity_value.setText(format_capacity(capacity))
 
         if entries is None or capacity is None or capacity <= 0:
             self.utilization_value.setText("-")
@@ -1034,6 +1046,11 @@ class MainWindow(QMainWindow):
     def show_overview_page(self) -> None:
         self.pages.setCurrentWidget(self.overview_page)
         self.overview_button.setChecked(True)
+        # Avoid the default blue text selection on the day in QDateEdit.
+        # Defer focus until the stacked Overview page becomes visible.
+        QTimer.singleShot(
+            0, lambda: self.sector_map.setFocus(Qt.FocusReason.OtherFocusReason)
+        )
 
     def show_entries_page(self) -> None:
         self.stop_playback()
@@ -1366,9 +1383,9 @@ class MainWindow(QMainWindow):
         self.sector_table.horizontalHeaderItem(2).setToolTip(
             "Capacity for the selected Window, calculated from the hourly CSV capacity."
         )
-        self.sector_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.sector_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.sector_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        # Three equal-width columns, regardless of their current contents.
+        self.sector_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.sector_table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.sector_table.verticalHeader().setVisible(False)
         self.sector_table.setAlternatingRowColors(False)
         self.sector_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -1388,9 +1405,9 @@ class MainWindow(QMainWindow):
         map_title.setObjectName("sectionTitle")
         self.map_level_label = QLabel("FL350")
         self.map_level_label.setObjectName("mapLevelTag")
-        active_legend = QLabel("● Active sector")
+        active_legend = QLabel("● Normal sector")
         active_legend.setObjectName("activeLegend")
-        selected_legend = QLabel("● Selected")
+        selected_legend = QLabel("◎ Selected (outline)")
         selected_legend.setObjectName("selectedLegend")
         warning_legend = QLabel("● 80–100% capacity")
         warning_legend.setObjectName("warningLegend")
@@ -1554,6 +1571,7 @@ class MainWindow(QMainWindow):
             ["Trajectory", "Entry", "Exit", "Duration (s)"]
         )
         self.entry_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.entry_table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.entry_table.verticalHeader().setVisible(False)
         self.entry_table.setAlternatingRowColors(True)
         self.entry_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -1628,6 +1646,8 @@ class MainWindow(QMainWindow):
             self.update_load_progress(97, "Preparing overview...")
             self.update_overview(opening_scheme_file, invalid_capacities)
             self.show_overview_page()
+            # Fit when Overview has a real viewport, not while it is hidden.
+            QTimer.singleShot(0, self.sector_map.fit_to_sectors)
             self._data_ready = True
             self.start_entry_calculation()
         except Exception as error:
@@ -1661,8 +1681,8 @@ class MainWindow(QMainWindow):
             f"Opening scheme dates (COS): {first_day:%d/%m/%Y} – {last_day:%d/%m/%Y}"
         )
 
-        # On loading a new SO6, show a date that actually has traffic when
-        # possible. Once loaded, the user's calendar selection always wins.
+        # A date with real SO6 traffic is kept as the initial date. The day
+        # field itself is not focused/selected automatically on page entry.
         segment_days = Counter()
         first_segment = None
         last_segment = None
@@ -1885,14 +1905,14 @@ class MainWindow(QMainWindow):
                 else:
                     count = self.entry_index.count(item.text(), start, end)
             self.sector_table.setItem(
-                row, 1, QTableWidgetItem("-" if count is None else str(count))
+                row, 1, centered_table_item("-" if count is None else str(count))
             )
             # Update the displayed capacity whenever Window changes, even if
             # there are no entries yet. Demand and map colours already use
             # the same scaled capacity in EntryWindowIndex.demand_for_window.
             capacity = self.window_capacity(item.text())
             self.sector_table.setItem(
-                row, 2, QTableWidgetItem("-" if capacity is None else f"{capacity:g}")
+                row, 2, centered_table_item(format_capacity(capacity))
             )
         # If the chosen window has no entries in any visible sector, show only
         # the geographic basemap, preserving the fitted sector-area bounds.
@@ -2020,7 +2040,7 @@ class MainWindow(QMainWindow):
                 f"{entry.duration_seconds:.0f}",
             )
             for col, value in enumerate(values):
-                cell = QTableWidgetItem(value)
+                cell = centered_table_item(value)
                 if col in (1, 2):
                     moment = entry.entry_time if col == 1 else entry.exit_time
                     cell.setToolTip(moment.strftime("%Y-%m-%d %H:%M:%S"))
@@ -2194,12 +2214,12 @@ class MainWindow(QMainWindow):
         self.sector_table.setRowCount(len(visible_sectors))
         for row, sector in enumerate(visible_sectors):
             capacity = self.window_capacity(sector.name)
-            self.sector_table.setItem(row, 0, QTableWidgetItem(sector.name))
-            self.sector_table.setItem(row, 1, QTableWidgetItem("-"))
+            self.sector_table.setItem(row, 0, centered_table_item(sector.name))
+            self.sector_table.setItem(row, 1, centered_table_item("-"))
             self.sector_table.setItem(
                 row,
                 2,
-                QTableWidgetItem("-" if capacity is None else f"{capacity:g}"),
+                centered_table_item(format_capacity(capacity)),
             )
         self.sector_table.blockSignals(False)
         self.entry_sector_input.blockSignals(True)
@@ -2286,12 +2306,10 @@ class MainWindow(QMainWindow):
         current = self.time_slider.value()
         last_time = (self.time_slider.maximum() // step) * step
         if current >= last_time:
-            self.stop_playback()
-            return
-        next_time = min(current + step, last_time)
-        self.time_slider.setValue(next_time)
-        if next_time >= last_time:
-            self.stop_playback()
+            # Loop over the same selected day without pausing or changing date.
+            self.time_slider.setValue(0)
+        else:
+            self.time_slider.setValue(min(current + step, last_time))
 
     def change_time(self, direction: int) -> None:
         step = self.step_input.value()
@@ -2559,12 +2577,13 @@ class MainWindow(QMainWindow):
                 font-weight: 700;
             }
             QLabel#activeLegend {
-                color: #6f9fca;
+                color: #8db7d6;
                 font-size: 11px;
                 font-weight: 600;
             }
             QLabel#selectedLegend {
-                color: #0b57d0;
+                /* Same blue as the selected sector outline on the map. */
+                color: #2563eb;
                 font-size: 11px;
                 font-weight: 600;
             }
