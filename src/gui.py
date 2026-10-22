@@ -706,6 +706,90 @@ class SectorMapView(QGraphicsView):
         else:
             self.viewport_changed()
 
+class EntriesDayChart(QWidget):
+    """Continuous, window-based entries curve for one sector and selected day."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.values: list[tuple[int, int]] = []
+        self.peak_minute: int | None = None
+        self.peak_count = 0
+        self.setFixedHeight(108)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_values(self, values: list[tuple[int, int]]) -> None:
+        self.values = values
+        if values:
+            self.peak_minute, self.peak_count = max(values, key=lambda item: item[1])
+        else:
+            self.peak_minute, self.peak_count = None, 0
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.fillRect(self.rect(), QColor("#ffffff"))
+        left, right, top, bottom = 32.0, self.width() - 43.0, 8.0, self.height() - 25.0
+        if right <= left or bottom <= top:
+            painter.end()
+            return
+        max_count = max((count for _, count in self.values), default=0)
+        y_max = max(1, max_count)
+        # Horizontal grid and readable vertical scale.
+        painter.setFont(QFont("Arial", 8))
+        painter.setPen(QPen(QColor("#e5edf5"), 1))
+        for fraction in (0, 0.5, 1):
+            y = bottom - fraction * (bottom - top)
+            painter.drawLine(QPointF(left, y), QPointF(right, y))
+            painter.setPen(QColor("#526579"))
+            painter.drawText(QRectF(0, y - 8, left - 5, 16),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                             str(round(y_max * fraction)))
+            painter.setPen(QPen(QColor("#e5edf5"), 1))
+        painter.setPen(QPen(QColor("#9aabba"), 1))
+        painter.drawLine(QPointF(left, top), QPointF(left, bottom))
+        painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
+        for minute, alignment in ((0, Qt.AlignmentFlag.AlignLeft),
+                                  (720, Qt.AlignmentFlag.AlignHCenter),
+                                  (1440, Qt.AlignmentFlag.AlignRight)):
+            x = left + (right - left) * minute / 1440
+            painter.setPen(QColor("#526579"))
+            if minute == 0:
+                label_rect = QRectF(x, bottom + 4, 42, 18)
+            elif minute == 720:
+                label_rect = QRectF(x - 25, bottom + 4, 50, 18)
+            else:
+                label_rect = QRectF(x - 43, bottom + 4, 43, 18)
+            painter.drawText(label_rect, alignment | Qt.AlignmentFlag.AlignTop,
+                             f"{minute // 60:02d}:{minute % 60:02d}")
+        if self.values:
+            points = [QPointF(left + (right-left) * minute / 1440,
+                              bottom - count / y_max * (bottom-top))
+                      for minute, count in self.values]
+            path = QPainterPath(points[0])
+            for point in points[1:]:
+                path.lineTo(point)
+            area = QPainterPath(path)
+            area.lineTo(QPointF(points[-1].x(), bottom))
+            area.lineTo(QPointF(points[0].x(), bottom))
+            area.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#dbeafe"))
+            painter.drawPath(area)
+            painter.setPen(QPen(QColor("#2563eb"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            peak_x = left + (right-left) * (self.peak_minute or 0) / 1440
+            peak_y = bottom - self.peak_count / y_max * (bottom-top)
+            # Draw the peak marker last, with a blue outline and solid fill,
+            # so it remains clearly visible directly on the curve.
+            painter.setPen(QPen(QColor("#1d4ed8"), 1.2))
+            painter.setBrush(QColor("#2563eb"))
+            painter.drawEllipse(QPointF(peak_x, peak_y), 2.8, 2.8)
+        painter.end()
+
+
 class SectorInfoCard(QFrame):
     """Non-modal sector summary overlaid inside the map viewport."""
 
@@ -725,7 +809,7 @@ class SectorInfoCard(QFrame):
         self.setGraphicsEffect(shadow)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(19, 17, 19, 16)
+        layout.setContentsMargins(12, 10, 12, 9)
         layout.setSpacing(0)
 
         header = QHBoxLayout()
@@ -735,14 +819,14 @@ class SectorInfoCard(QFrame):
         header.addStretch()
         close_button = QPushButton("×")
         close_button.setObjectName("sectorCardClose")
-        close_button.setFixedSize(27, 27)
+        close_button.setFixedSize(23, 23)
         close_button.setToolTip("Close sector information")
         close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         close_button.clicked.connect(self.close_requested.emit)
         header.addWidget(close_button)
         layout.addLayout(header)
 
-        layout.addSpacing(8)
+        layout.addSpacing(4)
         title_row = QHBoxLayout()
         self.name_label = QLabel("-")
         self.name_label.setObjectName("sectorCardName")
@@ -752,14 +836,14 @@ class SectorInfoCard(QFrame):
         self.level_label.setObjectName("sectorCardLevel")
         title_row.addWidget(self.level_label)
         layout.addLayout(title_row)
-        layout.addSpacing(17)
+        layout.addSpacing(7)
         layout.addWidget(self._rule())
-        layout.addSpacing(16)
+        layout.addSpacing(7)
 
         metrics = QHBoxLayout()
-        metrics.setSpacing(10)
+        metrics.setSpacing(7)
         left = QVBoxLayout()
-        left.setSpacing(5)
+        left.setSpacing(2)
         entries_caption = QLabel("Entries")
         entries_caption.setObjectName("sectorCardCaption")
         left.addWidget(entries_caption)
@@ -769,7 +853,7 @@ class SectorInfoCard(QFrame):
         metrics.addLayout(left, 1)
 
         right = QVBoxLayout()
-        right.setSpacing(5)
+        right.setSpacing(2)
         self.capacity_caption = QLabel("Capacity · 60 min")
         self.capacity_caption.setObjectName("sectorCardCaption")
         right.addWidget(self.capacity_caption)
@@ -778,7 +862,7 @@ class SectorInfoCard(QFrame):
         right.addWidget(self.capacity_value)
         metrics.addLayout(right, 1)
         layout.addLayout(metrics)
-        layout.addSpacing(19)
+        layout.addSpacing(7)
 
         utilization_row = QHBoxLayout()
         title = QLabel("Capacity used")
@@ -789,7 +873,7 @@ class SectorInfoCard(QFrame):
         self.utilization_value.setObjectName("sectorCardUtilValue")
         utilization_row.addWidget(self.utilization_value)
         layout.addLayout(utilization_row)
-        layout.addSpacing(8)
+        layout.addSpacing(4)
 
         self.utilization_bar = QProgressBar()
         self.utilization_bar.setRange(0, 100)
@@ -798,10 +882,22 @@ class SectorInfoCard(QFrame):
         self.utilization_bar.setFixedHeight(8)
         self._set_bar_color("#2563eb")
         layout.addWidget(self.utilization_bar)
-        layout.addSpacing(17)
+        layout.addSpacing(7)
         layout.addWidget(self._rule())
-        layout.addSpacing(8)
+        layout.addSpacing(4)
 
+        chart_title = QLabel("Entries over the day")
+        chart_title.setObjectName("sectorCardChartTitle")
+        layout.addWidget(chart_title)
+        layout.addSpacing(1)
+        self.entries_chart = EntriesDayChart(self)
+        layout.addWidget(self.entries_chart)
+        layout.addSpacing(11)
+        self.peak_label = QLabel("Peak: - entries at --:--")
+        self.peak_label.setObjectName("sectorCardPeak")
+        self.peak_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.peak_label)
+        layout.addSpacing(4)
         details_button = QPushButton("View entry details   →")
         details_button.setObjectName("sectorCardDetails")
         details_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -830,12 +926,21 @@ class SectorInfoCard(QFrame):
         window_minutes: int,
         entries: int | None,
         capacity: float | None,
+        day_values: list[tuple[int, int]] | None = None,
     ) -> None:
         self.name_label.setText(name)
         self.level_label.setText(f"FL{flight_level}")
         self.capacity_caption.setText(f"Capacity · {window_minutes} min")
         self.entries_value.setText("-" if entries is None else str(entries))
         self.capacity_value.setText(format_capacity(capacity))
+        self.entries_chart.set_values(day_values or [])
+        if day_values:
+            peak_minute, peak_count = max(day_values, key=lambda item: item[1])
+            self.peak_label.setText(
+                f"Peak: {peak_count} entries at {peak_minute // 60:02d}:{peak_minute % 60:02d}"
+            )
+        else:
+            self.peak_label.setText("Peak: - entries at --:--")
 
         if entries is None or capacity is None or capacity <= 0:
             self.utilization_value.setText("-")
@@ -2088,6 +2193,13 @@ class MainWindow(QMainWindow):
         margin = 14
         x = max(0, viewport.width() - self.sector_card.width() - margin)
         y = max(0, viewport.height() - self.sector_card.height() - margin)
+        # Keep the compact card fully inside the map viewport.
+        max_height = max(180, viewport.height() - 2 * margin)
+        if self.sector_card.height() > max_height:
+            self.sector_card.setMaximumHeight(max_height)
+            self.sector_card.adjustSize()
+        x = max(0, min(x, viewport.width() - self.sector_card.width()))
+        y = max(0, min(y, viewport.height() - self.sector_card.height()))
         self.sector_card.move(x, y)
         self.sector_card.raise_()
 
@@ -2108,12 +2220,26 @@ class MainWindow(QMainWindow):
             self.entry_index.count(name, start, end)
             if self.entry_index is not None else None
         )
+        day_values = []
+        if self.entry_index is not None:
+            selected_date = self.date_input.date()
+            day_start = datetime(selected_date.year(), selected_date.month(), selected_date.day())
+            step = self.step_input.value()
+            window_minutes = self.window_input.value()
+            # Each plotted point uses exactly the same rolling [time, time + Window)
+            # definition as the Entries metric; Step only controls sampling resolution.
+            for minute in range(0, 1440, step):
+                point_start = day_start + timedelta(minutes=minute)
+                point_end = point_start + timedelta(minutes=window_minutes)
+                day_values.append((minute, self.entry_index.count(name, point_start, point_end)))
+            day_values.append((1440, 0))
         self.sector_card.set_sector_data(
             name=name,
             flight_level=self.flight_level_input.value(),
             window_minutes=self.window_input.value(),
             entries=count,
             capacity=self.window_capacity(name),
+            day_values=day_values,
         )
         self.position_sector_card()
 
@@ -2391,7 +2517,7 @@ class MainWindow(QMainWindow):
                 color: #718096;
             }
             QLabel#sectorCardName {
-                font-size: 21px;
+                font-size: 17px;
                 font-weight: 700;
                 color: #172435;
             }
@@ -2407,8 +2533,21 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
                 color: #718096;
             }
+            QLabel#sectorCardChartTitle {
+                font-size: 12px;
+                font-weight: 700;
+                color: #263648;
+                padding-top: 0px;
+                padding-bottom: 0px;
+            }
+            QLabel#sectorCardPeak {
+                font-size: 11px;
+                font-weight: 600;
+                color: #2563eb;
+                padding-top: 3px;
+            }
             QLabel#sectorCardMetric {
-                font-size: 26px;
+                font-size: 21px;
                 font-weight: 700;
                 color: #172435;
             }
@@ -2439,9 +2578,9 @@ class MainWindow(QMainWindow):
                 border: none;
                 color: #174ea6;
                 border-radius: 5px;
-                font-size: 12px;
+                font-size: 11px;
                 font-weight: 700;
-                padding: 9px 3px;
+                padding: 4px 3px;
                 text-align: left;
             }
             QPushButton#sectorCardDetails:hover {
