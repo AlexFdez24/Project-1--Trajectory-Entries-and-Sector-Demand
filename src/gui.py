@@ -75,12 +75,31 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+class EntryDetailsSelectionDelegate(QStyledItemDelegate):
+    """Show selected entry rows in bold black without a selection highlight."""
+
+    def paint(self, painter, option, index) -> None:
+        option = option.__class__(option)
+        if option.state & QStyle.StateFlag.State_Selected:
+            # Keep the whole row selected, but remove the focus rectangle from
+            # the individual cell that received the click.
+            option.state &= ~QStyle.StateFlag.State_HasFocus
+            option.palette.setColor(QPalette.ColorRole.Highlight, QColor("#e8eef8"))
+            option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
+            font = QFont(option.font)
+            font.setBold(True)
+            option.font = font
+        super().paint(painter, option, index)
+
+
 class StatusColourSelectionDelegate(QStyledItemDelegate):
     """Keep each item's foreground colour when its table row is selected."""
 
     def paint(self, painter, option, index) -> None:
         option = option.__class__(option)
         if option.state & QStyle.StateFlag.State_Selected:
+            # Selection belongs to the entire row, not the clicked cell alone.
+            option.state &= ~QStyle.StateFlag.State_HasFocus
             foreground = index.data(Qt.ItemDataRole.ForegroundRole)
             if foreground is not None:
                 option.palette.setBrush(
@@ -1405,9 +1424,7 @@ class MainWindow(QMainWindow):
         map_title.setObjectName("sectionTitle")
         self.map_level_label = QLabel("FL350")
         self.map_level_label.setObjectName("mapLevelTag")
-        active_legend = QLabel("● Normal sector")
-        active_legend.setObjectName("activeLegend")
-        selected_legend = QLabel("◎ Selected (outline)")
+        selected_legend = QLabel("● <80% capacity")
         selected_legend.setObjectName("selectedLegend")
         warning_legend = QLabel("● 80–100% capacity")
         warning_legend.setObjectName("warningLegend")
@@ -1420,8 +1437,6 @@ class MainWindow(QMainWindow):
         map_header.addSpacing(12)
         map_header.addWidget(self.map_level_label)
         map_header.addStretch()
-        map_header.addWidget(active_legend)
-        map_header.addSpacing(8)
         map_header.addWidget(selected_legend)
         map_header.addSpacing(8)
         map_header.addWidget(warning_legend)
@@ -1567,6 +1582,7 @@ class MainWindow(QMainWindow):
 
         self.entry_table = QTableWidget()
         self.entry_table.setColumnCount(4)
+        self.entry_table.setItemDelegate(EntryDetailsSelectionDelegate(self.entry_table))
         self.entry_table.setHorizontalHeaderLabels(
             ["Trajectory", "Entry", "Exit", "Duration (s)"]
         )
@@ -1976,9 +1992,7 @@ class MainWindow(QMainWindow):
                 item = self.sector_table.item(row, column)
                 if item is None:
                     continue
-                item.setBackground(
-                    QBrush(QColor("#e8eef8" if selected else "#ffffff"))
-                )
+                item.setBackground(QBrush(QColor("#ffffff")))
                 # Apply the sector status colour to every cell in the row.
                 # Selected rows are bold, while retaining their status colour.
                 item.setForeground(QBrush(QColor(text_color)))
@@ -2582,7 +2596,7 @@ class MainWindow(QMainWindow):
                 font-weight: 600;
             }
             QLabel#selectedLegend {
-                /* Same blue as the selected sector outline on the map. */
+                /* Blue represents sectors using less than 80% of capacity. */
                 color: #2563eb;
                 font-size: 11px;
                 font-weight: 600;
