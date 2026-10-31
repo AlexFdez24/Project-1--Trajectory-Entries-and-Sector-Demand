@@ -45,6 +45,14 @@ from PySide6.QtWidgets import (
 from shapely.ops import polylabel, unary_union
 from src.services.airspace_builder import build_airspace
 from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
+from src.services.analysis_features import (
+    classify_exit_reason, configuration_changes, find_daily_hotspots,
+    position_at, relevant_segments,
+    segment_endpoints,
+)
+from src.gui_analysis import (
+    ConfigurationTimeline, FlightInspectorDialog, HotspotExplorerDialog,
+)
 from src.services.entry_exporter import export_entries_csv
 from src.services.trajectory_entry_detector import detect_entries
 from src.parsers.accs_parser import parse_accs
@@ -186,6 +194,8 @@ class SectorMapView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#b8c8b0")))
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.track_items: list[QGraphicsItem] = []
+        self.inspector_mode = False  # Only the Flight Inspector uses the distinct route palette.
         self.sector_items: dict[str, list[QGraphicsPolygonItem]] = {}
         self.sector_labels: dict[str, QGraphicsSimpleTextItem] = {}
         self.label_positions: dict[str, QPointF] = {}
@@ -378,7 +388,84 @@ class SectorMapView(QGraphicsView):
                     continue
         return bounds
 
+    def display_flight_path(self, trajectory, entry, exit_assessment=None) -> None:
+        """Render the SO6 route, entry point and reason-specific end marker."""
+        for item in self.track_items:
+            self.map_scene.removeItem(item)
+        self.track_items.clear()
+        bounds = QRectF(self.map_rect) if self.sector_items else QRectF()
+        for segment in relevant_segments(trajectory, entry):
+            first, last = segment_endpoints(segment)
+            start = self.world_point(first.longitude, first.latitude)
+            finish = self.world_point(last.longitude, last.latitude)
+            path = QPainterPath(start)
+            path.lineTo(finish)
+            if self.inspector_mode:
+                # White underlay keeps the blue flight track distinguishable
+                # from satellite imagery and the violet selected-sector border.
+                halo_pen = QPen(QColor("#ffffff"), 6.5)
+                halo_pen.setCosmetic(True)
+                halo = self.map_scene.addPath(path, halo_pen)
+                halo.setZValue(29)
+                self.track_items.append(halo)
+            route_pen = QPen(QColor("#155eef"), 3.5 if self.inspector_mode else 3)
+            route_pen.setCosmetic(True)
+            item = self.map_scene.addPath(path, route_pen)
+            item.setZValue(30)
+            item.setToolTip(
+                f"SO6: {first.moment:%H:%M:%S} FL{first.flight_level:.0f} "
+                f"→ {last.moment:%H:%M:%S} FL{last.flight_level:.0f}"
+            )
+            self.track_items.append(item)
+            bounds = bounds.united(item.sceneBoundingRect())
+        for when, name in (
+            (entry.entry_time, "Entry"),
+            (entry.exit_time, "End of stay"),
+        ):
+            point = position_at(trajectory, when)
+            if point is None:
+                continue  # No extrapolation across SO6 gaps.
+            position = self.world_point(point.longitude, point.latitude)
+            is_end = name == "End of stay"
+            kind = exit_assessment.kind if is_end and exit_assessment else "unconfirmed"
+            if not is_end:
+                colour = "#059669"
+                shape = "circle"
+            elif kind in {"sector_closed", "configuration_change"}:
+                colour = "#d97706"  # Amber square: operational deactivation.
+                shape = "square"
+            elif kind in {"boundary_exit", "vertical_exit"}:
+                colour = "#e36236"  # Orange circle: confirmed volume exit.
+                shape = "circle"
+            else:
+                colour = "#64748b"  # Grey square: reason not confirmed.
+                shape = "square"
+            if shape == "square":
+                item = self.map_scene.addRect(
+                    position.x() - 7, position.y() - 7, 14, 14,
+                    QPen(QColor("#ffffff"), 2), QBrush(QColor(colour)),
+                )
+            else:
+                item = self.map_scene.addEllipse(
+                    position.x() - 6, position.y() - 6, 12, 12,
+                    QPen(QColor("#ffffff"), 2), QBrush(QColor(colour)),
+                )
+            item.setZValue(40)
+            tooltip = f"{name}: {when:%H:%M:%S} · FL{point.flight_level:.0f}"
+            if is_end and exit_assessment is not None:
+                tooltip += f"\n{exit_assessment.label}\n{exit_assessment.description}"
+            item.setToolTip(tooltip)
+            self.track_items.append(item)
+            bounds = bounds.united(item.sceneBoundingRect())
+        if not bounds.isEmpty():
+            self.map_rect = bounds.adjusted(-20, -20, 20, 20)
+        self.load_background_tiles(self.map_rect)
+        self.fit_to_sectors()
+
     def set_sectors(self, sectors, flight_level: int, reference_sectors=None) -> None:
+        for item in self.track_items:
+            self.map_scene.removeItem(item)
+        self.track_items.clear()
         # Remove only sector graphics. Keep map tiles and in-flight requests so
         # an empty time interval cannot leave a stray tile or a blank scene.
         for items in self.sector_items.values():
@@ -576,6 +663,15 @@ class SectorMapView(QGraphicsView):
                 # Selection keeps the status fill and adds a much stronger status-coloured border.
                 item.setPen(self.selected_pen(name) if selected else self.normal_pen())
                 item.setBrush(self.status_brush(name, selected=selected))
+                if selected and self.inspector_mode:
+                    # Keep sector and flight visually distinct; no demand status
+                    # is inferred from this one-flight inspection.
+                    boundary = QPen(QColor("#7c3aed"), 2.6)
+                    boundary.setCosmetic(True)
+                    item.setPen(boundary)
+                    fill = QColor("#a78bfa")
+                    fill.setAlpha(70)
+                    item.setBrush(QBrush(fill))
                 item.setZValue(12 if selected else 10)
         for name, label in self.sector_labels.items():
             font = label.font()
@@ -583,7 +679,10 @@ class SectorMapView(QGraphicsView):
             label.setFont(font)
             self.center_label(label)
             label.setBrush(
-                QBrush(QColor("#063f78" if name == sector_name else "#17324a"))
+                QBrush(QColor(
+                    "#4c1d95" if self.inspector_mode and name == sector_name
+                    else "#063f78" if name == sector_name else "#17324a"
+                ))
             )
     def europe_rect(self) -> QRectF:
         north_west = self.world_point(-15.0 * 60.0, 72.0 * 60.0)
@@ -1079,6 +1178,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.airspace = None
         self.trajectories = []
+        self.trajectories_by_id = {}
         self.entries = []
         self.entry_index: EntryWindowIndex | None = None
         self.entry_thread: EntriesThread | None = None
@@ -1098,6 +1198,8 @@ class MainWindow(QMainWindow):
         self._card_reposition_timer.setInterval(45)
         self._card_reposition_timer.timeout.connect(self.position_sector_card)
         self._refreshing_sectors = False
+        self._timeline_key = None
+        self._allow_exact_time = False
         self.capacities = []
         self.capacity_by_sector: dict[str, int] = {}
         self.file_paths: dict[str, Path] = {}
@@ -1492,7 +1594,19 @@ class MainWindow(QMainWindow):
         left_layout.setSpacing(12)
         sector_title = QLabel("Sectors")
         sector_title.setObjectName("sectionTitle")
-        left_layout.addWidget(sector_title)
+        sector_title_row = QHBoxLayout()
+        sector_title_row.addWidget(sector_title)
+        sector_title_row.addStretch()
+        self.hotspot_button = QPushButton("Find hotspots")
+        self.hotspot_button.setObjectName("mapButton")
+        self.hotspot_button.setToolTip(
+            "Rank the most critical windows on the selected day using the current "
+            "centre, flight level, Window and Step."
+        )
+        self.hotspot_button.setEnabled(False)
+        self.hotspot_button.clicked.connect(self.show_hotspot_explorer)
+        sector_title_row.addWidget(self.hotspot_button)
+        left_layout.addLayout(sector_title_row)
         self.sector_search = QLineEdit()
         self.sector_search.setPlaceholderText("Find sector...")
         self.sector_search.textChanged.connect(self.filter_sector_table)
@@ -1604,6 +1718,16 @@ class MainWindow(QMainWindow):
         timeline_layout.addWidget(self.time_label)
         timeline_layout.addWidget(self.time_slider, 1)
         main_layout.addWidget(timeline)
+        config_row = QHBoxLayout()
+        config_row.setSpacing(12)
+        self.config_marker_label = QLabel("COS changes")
+        self.config_marker_label.setMinimumWidth(94)
+        self.config_marker_label.setToolTip("Opening, closing or configuration transitions from COS/CFG")
+        config_row.addWidget(self.config_marker_label)
+        self.configuration_timeline = ConfigurationTimeline()
+        self.configuration_timeline.change_clicked.connect(self.jump_to_configuration_change)
+        config_row.addWidget(self.configuration_timeline, 1)
+        main_layout.addLayout(config_row)
         return page
     def create_entries_page(self) -> QWidget:
         page = QWidget()
@@ -1662,6 +1786,12 @@ class MainWindow(QMainWindow):
         )
         entry_header.addWidget(self.entry_sector_preview, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        self.inspect_flight_button = QPushButton("Inspect flight")
+        self.inspect_flight_button.setToolTip(
+            "Show the original SO6 trajectory and entry/exit positions for the selected entry."
+        )
+        self.inspect_flight_button.setEnabled(False)
+        self.inspect_flight_button.clicked.connect(self.show_flight_inspector)
         self.export_entries_button = QPushButton("Export all CSV")
         self.export_entries_button.setEnabled(False)
         self.export_entries_button.setToolTip(
@@ -1679,6 +1809,7 @@ class MainWindow(QMainWindow):
 
         export_buttons = QVBoxLayout()
         export_buttons.setSpacing(6)
+        export_buttons.addWidget(self.inspect_flight_button)
         export_buttons.addWidget(self.export_entries_button)
         export_buttons.addWidget(self.export_window_button)
         export_buttons.addStretch()
@@ -1697,6 +1828,12 @@ class MainWindow(QMainWindow):
         self.entry_table.setAlternatingRowColors(True)
         self.entry_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.entry_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.entry_table.itemSelectionChanged.connect(
+            lambda: self.inspect_flight_button.setEnabled(bool(self.entry_table.selectedItems()))
+        )
+        self.entry_table.cellDoubleClicked.connect(
+            lambda _row, _col: self.show_flight_inspector()
+        )
         entry_layout.addWidget(self.entry_table, 1)
         main_layout.addWidget(entry_panel, 1)
         return page
@@ -1734,6 +1871,9 @@ class MainWindow(QMainWindow):
         self.entry_calculation_status.setText("Loading data...")
         self.entry_progress.hide()
         self.trajectory_bounds = None
+        self.trajectories_by_id = {}
+        self._timeline_key = None
+        self.hotspot_button.setEnabled(False)
         try:
             self.update_load_progress(5, "Loading ACC filter...")
             acc_filter = None
@@ -1760,6 +1900,10 @@ class MainWindow(QMainWindow):
             )
             self.update_load_progress(78, "Loading trajectories...")
             self.trajectories = parse_so6(self.file_paths["SO6"])
+            self.trajectories_by_id = {
+                trajectory.flight_identifier: trajectory
+                for trajectory in self.trajectories
+            }
             self.update_load_progress(90, "Loading sector capacities...")
             self.capacities, invalid_capacities = read_capacities_from_csv(
                 str(self.file_paths["CAPACITY"])
@@ -1864,6 +2008,7 @@ class MainWindow(QMainWindow):
             return
         self.stop_playback()
         self.play_button.setEnabled(False)
+        self.hotspot_button.setEnabled(False)
         self.entries = []
         self.entry_index = None
         self.export_entries_button.setEnabled(False)
@@ -1924,6 +2069,7 @@ class MainWindow(QMainWindow):
         self.entries = entries
         self.entry_index = EntryWindowIndex(entries)
         self.play_button.setEnabled(True)
+        self.hotspot_button.setEnabled(True)
         self.entry_progress.setValue(100)
         QTimer.singleShot(700, self.hide_completed_entry_progress)
         self.export_entries_button.setEnabled(bool(entries))
@@ -1949,6 +2095,7 @@ class MainWindow(QMainWindow):
     def entries_failed(self, message: str) -> None:
         self.stop_playback()
         self.play_button.setEnabled(False)
+        self.hotspot_button.setEnabled(False)
         self.entry_progress.hide()
         self.load_progress.setRange(0, 100)
         self.load_progress_label.setText("Entry calculation failed")
@@ -2160,12 +2307,86 @@ class MainWindow(QMainWindow):
             )
             for col, value in enumerate(values):
                 cell = centered_table_item(value)
+                if col == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, entry)
                 if col in (1, 2):
                     moment = entry.entry_time if col == 1 else entry.exit_time
                     cell.setToolTip(moment.strftime("%Y-%m-%d %H:%M:%S"))
                 self.entry_table.setItem(row, col, cell)
         if not self.sector_card.isHidden():
             self.update_sector_card()
+
+    def show_flight_inspector(self) -> None:
+        row = self.entry_table.currentRow()
+        if row < 0:
+            return
+        item = self.entry_table.item(row, 0)
+        entry = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if entry is None or self.airspace is None:
+            return
+        trajectory = self.trajectories_by_id.get(entry.flight_identifier)
+        if trajectory is None:
+            QMessageBox.information(self, "Flight Inspector", "SO6 trajectory not found")
+            return
+        sector = self.airspace.operational_sector(entry.sector_name)
+        exit_assessment = classify_exit_reason(entry, trajectory, sector, self.airspace)
+        dialog = FlightInspectorDialog(
+            entry, trajectory, sector, SectorMapView, exit_assessment, self
+        )
+        dialog.exec()
+
+    def show_hotspot_explorer(self) -> None:
+        if self.entry_index is None or self.airspace is None:
+            return
+        day = self.date_input.date().toPython()
+        centre = self.centre_input.currentText()
+        hotspots = find_daily_hotspots(
+            self.airspace, self.entry_index, self.capacity_by_sector,
+            day, self.window_input.value(), self.step_input.value(),
+            centre=None if centre == "All centres" else centre,
+            flight_level=self.flight_level_input.value(),
+            limit=100,
+        )
+        dialog = HotspotExplorerDialog(hotspots, self)
+        dialog.hotspot_selected.connect(self.jump_to_hotspot)
+        dialog.exec()
+
+    def jump_to_hotspot(self, sector_name: str, start: datetime) -> None:
+        self.stop_playback()
+        self.date_input.setDate(QDate(start.year, start.month, start.day))
+        self.set_exact_time(start.hour * 60 + start.minute)
+        self.select_sector_from_map(sector_name)
+        self.show_overview_page()
+
+    def set_exact_time(self, minute: int) -> None:
+        """COS events may fall between Step ticks; retain their exact minute."""
+        self._allow_exact_time = True
+        try:
+            if self.time_slider.value() == minute:
+                self.update_time(minute)
+            else:
+                self.time_slider.setValue(minute)
+        finally:
+            self._allow_exact_time = False
+
+    def jump_to_configuration_change(self, minute: int) -> None:
+        self.stop_playback()
+        self.set_exact_time(minute)
+
+    def update_configuration_timeline(self) -> None:
+        if self.airspace is None:
+            return
+        day = self.date_input.date().toPython()
+        centre = self.centre_input.currentText()
+        key = (day, centre)
+        if self._timeline_key == key:
+            return
+        self._timeline_key = key
+        changes = configuration_changes(
+            self.airspace, day, None if centre == "All centres" else centre
+        )
+        self.configuration_timeline.set_changes(changes)
+        self.config_marker_label.setText(f"COS changes ({len(changes)})")
 
     def eventFilter(self, watched, event) -> bool:
         if (
@@ -2336,6 +2557,7 @@ class MainWindow(QMainWindow):
         )
         self._refreshing_sectors = True
         moment = self.selected_datetime()
+        self.update_configuration_timeline()
         selected_centre = self.centre_input.currentText()
         acc_name = None if selected_centre == "All centres" else selected_centre
         flight_level = self.flight_level_input.value()
@@ -2460,7 +2682,7 @@ class MainWindow(QMainWindow):
         step = self.step_input.value()
         snapped = round(minutes / step) * step
         snapped = max(0, min(24 * 60 - 1, snapped))
-        if snapped != minutes:
+        if snapped != minutes and not self._allow_exact_time:
             self.time_slider.blockSignals(True)
             self.time_slider.setValue(snapped)
             self.time_slider.blockSignals(False)
