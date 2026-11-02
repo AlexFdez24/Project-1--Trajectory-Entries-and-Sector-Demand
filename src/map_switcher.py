@@ -22,11 +22,16 @@ from PySide6.QtWidgets import (
 #              views stay in sync. Any other attribute is looked up on the 2D map.
 #
 #              The 3D view is created the first time it is opened: OpenGL (pyqtgraph + PyOpenGL)
-#              is only needed then, and if it is missing the 2D map keeps working. While the 3D view
-#              is shown the 2D map is not rebuilt; it catches up when the user goes back to 2D.
+#              is only needed then, and if it is missing the 2D map keeps working. The 2D map is
+#              always kept up to date (the main window reads map_rect, sector_statuses, ... from
+#              it and the Entries page uses it for the sector footprint).
+#
+#              viewport() returns the switcher itself, so overlays such as the sector information
+#              card float over whichever view is shown.
 # ===================================================================================================
 class SectorMapSwitcher(QWidget):
     sector_clicked = Signal(str)
+    view_changed = Signal()
 
     def __init__(self, map_2d: QWidget, parent=None) -> None:
         super().__init__(parent)
@@ -37,7 +42,7 @@ class SectorMapSwitcher(QWidget):
         self._last_selected: str | None = None
         self._last_trajectories: list | None = None
         self._last_entries: tuple | None = None
-        self._map_2d_stale = False
+        self._overlays_visible = True
 
         self.stack = QStackedWidget()
         self.stack.addWidget(map_2d)
@@ -45,6 +50,7 @@ class SectorMapSwitcher(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.stack)
         map_2d.sector_clicked.connect(self.sector_clicked.emit)
+        map_2d.view_changed.connect(self.view_changed.emit)
 
         self.mode_switch = QWidget()
         switch_layout = QHBoxLayout(self.mode_switch)
@@ -109,15 +115,14 @@ class SectorMapSwitcher(QWidget):
     def current_view(self) -> QWidget:
         return self.stack.currentWidget()
 
+    def viewport(self) -> QWidget:
+        """Area shared by both views (used as parent of floating overlays)."""
+        return self
+
     def show_2d(self) -> None:
-        if self._map_2d_stale:
-            self._map_2d_stale = False
-            if self._last_sectors is not None:
-                self.map_2d.set_sectors(*self._last_sectors[:2])
-            self.map_2d.set_sector_statuses(self._last_statuses)
-            self.map_2d.highlight_sector(self._last_selected)
         self.stack.setCurrentWidget(self.map_2d)
         self.button_2d.setChecked(True)
+        self.view_changed.emit()
 
     def show_3d(self) -> None:
         if self.map_3d is None and not self._create_3d():
@@ -125,6 +130,7 @@ class SectorMapSwitcher(QWidget):
             return
         self.stack.setCurrentWidget(self.map_3d)
         self.button_3d.setChecked(True)
+        self.view_changed.emit()
 
     def _create_3d(self) -> bool:
         error_message = None
@@ -154,6 +160,7 @@ class SectorMapSwitcher(QWidget):
             view.set_trajectories(self._last_trajectories)
         if self._last_sectors is not None:
             view.set_sectors(*self._last_sectors)
+        view.set_sector_overlays_visible(self._overlays_visible)
         view.set_sector_statuses(self._last_statuses)
         view.highlight_sector(self._last_selected)
         if self._last_entries is not None:
@@ -163,36 +170,36 @@ class SectorMapSwitcher(QWidget):
     # ------------------------------------------------------------------
     # Interface shared by both views
     # ------------------------------------------------------------------
-    def set_sectors(self, sectors, flight_level: int, context_sectors=None) -> None:
-        """context_sectors: other active sectors (any level), only drawn by the 3D view."""
-        self._last_sectors = (list(sectors), flight_level, list(context_sectors or []))
+    def set_sectors(self, sectors, flight_level: int, reference_sectors=None, context_sectors=None) -> None:
+        """reference_sectors: only used by the 2D map to frame an empty interval.
+        context_sectors: other active sectors (any level), only drawn by the 3D view."""
+        sectors = list(sectors)
+        self._last_sectors = (sectors, flight_level, list(context_sectors or []))
         self._last_statuses = {}
         self._last_selected = None
-        if self._update_2d():
-            self.map_2d.set_sectors(sectors, flight_level)
+        self._overlays_visible = True
+        self.map_2d.set_sectors(sectors, flight_level, reference_sectors)
         if self.map_3d is not None:
             self.map_3d.set_sectors(*self._last_sectors)
+            self.map_3d.set_sector_overlays_visible(True)
 
     def set_sector_statuses(self, statuses: dict[str, str]) -> None:
         self._last_statuses = dict(statuses)
-        if self._update_2d():
-            self.map_2d.set_sector_statuses(statuses)
+        self.map_2d.set_sector_statuses(statuses)
         if self.map_3d is not None:
             self.map_3d.set_sector_statuses(statuses)
 
     def highlight_sector(self, sector_name: str | None) -> None:
         self._last_selected = sector_name
-        if self._update_2d():
-            self.map_2d.highlight_sector(sector_name)
+        self.map_2d.highlight_sector(sector_name)
         if self.map_3d is not None:
             self.map_3d.highlight_sector(sector_name)
 
-    def _update_2d(self) -> bool:
-        """False (and remember to catch up later) while the 3D view is the one shown."""
-        if self.is_3d():
-            self._map_2d_stale = True
-            return False
-        return True
+    def set_sector_overlays_visible(self, visible: bool) -> None:
+        self._overlays_visible = visible
+        self.map_2d.set_sector_overlays_visible(visible)
+        if self.map_3d is not None:
+            self.map_3d.set_sector_overlays_visible(visible)
 
     def set_trajectories(self, trajectories) -> None:
         self._last_trajectories = trajectories

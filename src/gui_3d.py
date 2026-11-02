@@ -491,6 +491,7 @@ class _ViewState:
     selected: str | None = None
     entries: list = field(default_factory=list)
     window: tuple[datetime, datetime] | None = None
+    overlays_visible: bool = True
 
 
 # ==================================================================================================
@@ -706,6 +707,12 @@ class SectorMap3DView(QWidget):
         self.state.selected = sector_name
         self.mark_dirty("colors", "labels", "flights")
 
+    def set_sector_overlays_visible(self, visible: bool) -> None:
+        """Hide the sector volumes/labels (window without entries), like the 2D map."""
+        if visible != self.state.overlays_visible:
+            self.state.overlays_visible = visible
+            self.mark_dirty("visibility", "labels")
+
     def set_trajectories(self, trajectories) -> None:
         """New data loaded: forget the cached geometry and the traffic index."""
         self.trajectories = list(trajectories)
@@ -763,7 +770,7 @@ class SectorMap3DView(QWidget):
         dirty, self.dirty = self.dirty, set()
         if "sectors" in dirty:
             self.update_sectors()
-            dirty |= {"ground", "level", "colors", "labels", "traffic", "scale"}
+            dirty |= {"ground", "level", "colors", "labels", "traffic", "scale", "visibility"}
         if self.projection is None:
             return
         if "ground" in dirty:
@@ -772,6 +779,10 @@ class SectorMap3DView(QWidget):
             self.update_level_plane()
         if "colors" in dirty:
             self.update_colors()
+        if "visibility" in dirty:
+            for items in self.sector_items.values():
+                items.mesh_item.setVisible(self.state.overlays_visible)
+                items.edge_item.setVisible(self.state.overlays_visible)
         if "traffic" in dirty:
             self.update_traffic()
         if "flights" in dirty or "traffic" in dirty:
@@ -953,7 +964,7 @@ class SectorMap3DView(QWidget):
         if self.projection is None:
             return
         labels = []
-        for sector in self.state.primary:
+        for sector in self.state.primary if self.state.overlays_visible else []:
             geometry = self.geometry_cache.get(sector.name)
             if geometry is None or sector.name not in self.sector_items:
                 continue
@@ -1269,7 +1280,7 @@ class SectorMap3DView(QWidget):
     # Picking
     # ------------------------------------------------------------------
     def pick(self, position: QPointF) -> tuple[str, bool] | None:
-        if not self.sector_items:
+        if not self.sector_items or not self.state.overlays_visible:
             return None
         origin, direction = self.canvas.ray(position)
         # Volumes live in unscaled heights: undo the vertical exaggeration on the ray.
