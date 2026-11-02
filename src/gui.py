@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
 from PySide6.QtCore import QThread
-from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPainterPath, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
@@ -440,16 +440,28 @@ class SectorMapView(QGraphicsView):
             else:
                 colour = "#64748b"  # Grey square: reason not confirmed.
                 shape = "square"
+            # Markers are HUD-style symbols: they stay the SAME size on screen
+            # even when the route/sector is fitted at a different map scale or
+            # when the user zooms. Previously, 12/14 scene-unit markers were
+            # magnified by the view transform and varied greatly between flights.
+            marker_size = 14.0  # Device-independent screen pixels, all exit types.
+            marker_radius = marker_size / 2.0
+            marker_pen = QPen(QColor("#ffffff"), 2)
+            marker_pen.setCosmetic(True)
             if shape == "square":
                 item = self.map_scene.addRect(
-                    position.x() - 7, position.y() - 7, 14, 14,
-                    QPen(QColor("#ffffff"), 2), QBrush(QColor(colour)),
+                    -marker_radius, -marker_radius, marker_size, marker_size,
+                    marker_pen, QBrush(QColor(colour)),
                 )
             else:
                 item = self.map_scene.addEllipse(
-                    position.x() - 6, position.y() - 6, 12, 12,
-                    QPen(QColor("#ffffff"), 2), QBrush(QColor(colour)),
+                    -marker_radius, -marker_radius, marker_size, marker_size,
+                    marker_pen, QBrush(QColor(colour)),
                 )
+            item.setPos(position)
+            item.setFlag(
+                QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True
+            )
             item.setZValue(40)
             tooltip = f"{name}: {when:%H:%M:%S} · FL{point.flight_level:.0f}"
             if is_end and exit_assessment is not None:
@@ -461,6 +473,96 @@ class SectorMapView(QGraphicsView):
             self.map_rect = bounds.adjusted(-20, -20, 20, 20)
         self.load_background_tiles(self.map_rect)
         self.fit_to_sectors()
+        if self.inspector_mode:
+            self.position_inspector_sector_label(trajectory, entry)
+
+    def position_inspector_sector_label(self, trajectory, entry) -> None:
+        """Keep the selected-sector name readable and off the flight track.
+
+        Test a small set of screen-space candidates within the polygon. Screen
+        space matters because labels ignore map zoom (constant font size).
+        This is display-only; the entry detector and sector geometry are unchanged.
+        """
+        label = self.sector_labels.get(entry.sector_name)
+        polygons = self.sector_items.get(entry.sector_name, [])
+        anchor = self.label_positions.get(entry.sector_name)
+        if label is None or not polygons or anchor is None:
+            return
+
+        from math import hypot
+
+        anchor_screen = self.mapFromScene(anchor)
+        width = label.boundingRect().width()
+        height = label.boundingRect().height()
+        half_width = width / 2 + 6
+        half_height = height / 2 + 5
+
+        segments_screen = []
+        for segment in relevant_segments(trajectory, entry):
+            first, last = segment_endpoints(segment)
+            a = self.mapFromScene(self.world_point(first.longitude, first.latitude))
+            b = self.mapFromScene(self.world_point(last.longitude, last.latitude))
+            segments_screen.append((float(a.x()), float(a.y()), float(b.x()), float(b.y())))
+
+        markers = []
+        for moment in (entry.entry_time, entry.exit_time):
+            point = position_at(trajectory, moment)
+            if point is not None:
+                marker = self.mapFromScene(self.world_point(point.longitude, point.latitude))
+                markers.append((float(marker.x()), float(marker.y())))
+
+        def contained(x: float, y: float) -> bool:
+            # Check the entire label rectangle, not just the center.
+            offsets = ((0, 0), (-half_width, -half_height),
+                       (-half_width, half_height), (half_width, -half_height),
+                       (half_width, half_height))
+            for dx, dy in offsets:
+                scene_point = self.mapToScene(QPoint(int(round(x + dx)), int(round(y + dy))))
+                if not any(
+                    item.polygon().containsPoint(
+                        item.mapFromScene(scene_point), Qt.FillRule.OddEvenFill
+                    ) for item in polygons
+                ):
+                    return False
+            return True
+
+        def segment_distance(x: float, y: float, a: float, b: float,
+                             c: float, d: float) -> float:
+            length_squared = (c - a) ** 2 + (d - b) ** 2
+            if length_squared == 0:
+                return hypot(x - a, y - b)
+            fraction = max(0.0, min(1.0, ((x - a) * (c - a) + (y - b) * (d - b)) / length_squared))
+            return hypot(x - (a + fraction * (c - a)), y - (b + fraction * (d - b)))
+
+        cx, cy = float(anchor_screen.x()), float(anchor_screen.y())
+        offsets = [
+            (0, 0), (-40, -35), (40, -35), (-40, 35), (40, 35),
+            (-70, -50), (70, -50), (-70, 50), (70, 50),
+            (-70, 0), (70, 0), (0, -50), (0, 50),
+            (-110, -45), (110, -45), (-110, 45), (110, 45),
+        ]
+        best = None
+        for dx, dy in offsets:
+            x, y = cx + dx, cy + dy
+            if not contained(x, y):
+                continue
+            route_distance = min(
+                (segment_distance(x, y, *segment) for segment in segments_screen),
+                default=120.0,
+            )
+            marker_distance = min(
+                (hypot(x - mx, y - my) for mx, my in markers),
+                default=120.0,
+            )
+            # Prefer positions clear of both markers and trajectory; avoid
+            # moving too far from the natural (polylabel) anchor.
+            clearance = min(route_distance - half_width, marker_distance - half_width - 9)
+            score = clearance - 0.025 * hypot(dx, dy)
+            if best is None or score > best[0]:
+                best = (score, x, y)
+        if best is not None:
+            new_position = self.mapToScene(QPoint(int(round(best[1])), int(round(best[2]))))
+            label.setPos(new_position)
 
     def set_sectors(self, sectors, flight_level: int, reference_sectors=None) -> None:
         for item in self.track_items:
@@ -483,7 +585,16 @@ class SectorMapView(QGraphicsView):
         sector_geometries = []
         bounds = []
         for sector in sectors:
-            geometry = self.geometry_at_level(sector, flight_level)
+            # In Flight Inspector the supplied sector has already been reduced
+            # to the volumes relevant to the flight's entry/end altitude band.
+            # Do NOT filter it again at one FL: at an upper boundary such as
+            # FL245 the normal half-open interval would hide the entire sector,
+            # and at FL71 it would hide the upper airblocks containing the end.
+            # Overview keeps its original single-FL rendering unchanged.
+            geometry = (
+                sector.footprint if self.inspector_mode
+                else self.geometry_at_level(sector, flight_level)
+            )
             if geometry is None or getattr(geometry, "is_empty", True):
                 continue
             sector_geometries.append((sector, geometry))
@@ -553,17 +664,21 @@ class SectorMapView(QGraphicsView):
         label_limit = 42 if len(label_candidates) <= 55 else 30
         for _, sector_name, position in label_candidates[:label_limit]:
             label = QGraphicsSimpleTextItem(sector_name)
-            font = QFont("Arial", 7)
-            font.setWeight(QFont.Weight.DemiBold)
+            # Inspector: plain black label without an outline.
+            # Overview retains its original compact labels.
+            font = QFont("Arial", 11 if self.inspector_mode else 7)
+            font.setWeight(QFont.Weight.Bold if self.inspector_mode else QFont.Weight.DemiBold)
             label.setFont(font)
-            label.setBrush(QBrush(QColor("#174ea6")))
+            label.setBrush(QBrush(QColor("#111111" if self.inspector_mode else "#174ea6")))
+            if self.inspector_mode:
+                label.setPen(QPen(Qt.PenStyle.NoPen))
             label.setFlag(
                 QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations,
                 True,
             )
             label.setPos(position)
             self.center_label(label)
-            label.setZValue(20)
+            label.setZValue(36 if self.inspector_mode else 20)
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
 
@@ -640,17 +755,19 @@ class SectorMapView(QGraphicsView):
         if position is None:
             return
         label = QGraphicsSimpleTextItem(sector_name)
-        font = QFont("Arial", 8)
+        font = QFont("Arial", 11 if self.inspector_mode else 8)
         font.setBold(True)
         label.setFont(font)
-        label.setBrush(QBrush(QColor("#063f78")))
+        if self.inspector_mode:
+            label.setPen(QPen(Qt.PenStyle.NoPen))
+        label.setBrush(QBrush(QColor("#111111" if self.inspector_mode else "#063f78")))
         label.setFlag(
             QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations,
             True,
         )
         label.setPos(position)
         self.center_label(label)
-        label.setZValue(25)
+        label.setZValue(36 if self.inspector_mode else 25)
         self.map_scene.addItem(label)
         self.sector_labels[sector_name] = label
     def highlight_sector(self, sector_name: str | None) -> None:
@@ -680,7 +797,7 @@ class SectorMapView(QGraphicsView):
             self.center_label(label)
             label.setBrush(
                 QBrush(QColor(
-                    "#4c1d95" if self.inspector_mode and name == sector_name
+                    "#111111" if self.inspector_mode
                     else "#063f78" if name == sector_name else "#17324a"
                 ))
             )
@@ -1545,7 +1662,7 @@ class MainWindow(QMainWindow):
         parameters_layout.addWidget(QLabel("Minimum time in sector"))
         self.minimum_time_input = QSpinBox()
         self.minimum_time_input.setRange(0, 3600)
-        self.minimum_time_input.setValue(0)
+        self.minimum_time_input.setValue(30)
         self.minimum_time_input.setSuffix(" s")
         self.minimum_time_input.setMinimumWidth(95)
         self.minimum_time_input.setToolTip(
@@ -1690,10 +1807,19 @@ class MainWindow(QMainWindow):
         content.setStretchFactor(1, 1)
         content.setSizes([350, 1060])
         main_layout.addWidget(content, 1)
+        # The simulator slider and COS changes use a shared grid, so both
+        # time axes have exactly the same horizontal width and resize together.
         timeline = QFrame()
         timeline.setObjectName("controls")
-        timeline_layout = QHBoxLayout(timeline)
+        timeline_layout = QGridLayout(timeline)
         timeline_layout.setContentsMargins(16, 10, 16, 10)
+        timeline_layout.setHorizontalSpacing(12)
+        timeline_layout.setVerticalSpacing(5)
+        timeline_layout.setColumnStretch(1, 1)
+
+        playback_controls = QHBoxLayout()
+        playback_controls.setContentsMargins(0, 0, 0, 0)
+        playback_controls.setSpacing(6)
         previous_button = QPushButton("◀")
         next_button = QPushButton("▶")
         self.play_button = QPushButton("▶ Play")
@@ -1711,23 +1837,26 @@ class MainWindow(QMainWindow):
         self.update_timeline_step(self.step_input.value())
         previous_button.clicked.connect(lambda: self.change_time(-1))
         next_button.clicked.connect(lambda: self.change_time(1))
-        timeline_layout.addWidget(previous_button)
-        timeline_layout.addWidget(self.play_button)
-        timeline_layout.addWidget(next_button)
-        timeline_layout.addSpacing(12)
-        timeline_layout.addWidget(self.time_label)
-        timeline_layout.addWidget(self.time_slider, 1)
-        main_layout.addWidget(timeline)
-        config_row = QHBoxLayout()
-        config_row.setSpacing(12)
-        self.config_marker_label = QLabel("COS changes")
-        self.config_marker_label.setMinimumWidth(94)
-        self.config_marker_label.setToolTip("Opening, closing or configuration transitions from COS/CFG")
-        config_row.addWidget(self.config_marker_label)
+        playback_controls.addWidget(previous_button)
+        playback_controls.addWidget(self.play_button)
+        playback_controls.addWidget(next_button)
+        playback_controls.addSpacing(12)
+        playback_controls.addWidget(self.time_label)
+        timeline_layout.addLayout(playback_controls, 0, 0)
+        timeline_layout.addWidget(self.time_slider, 0, 1)
+
+        self.config_marker_label = QLabel("Configuration changes")
+        self.config_marker_label.setObjectName("configurationChangesLabel")
+        self.config_marker_label.setToolTip(
+            "COS/CFG openings, closures and configuration transitions that change "
+            "the operational sectors visible at the selected FL and Centre. "
+            "Window and Step do not change the exact COS transition times."
+        )
         self.configuration_timeline = ConfigurationTimeline()
         self.configuration_timeline.change_clicked.connect(self.jump_to_configuration_change)
-        config_row.addWidget(self.configuration_timeline, 1)
-        main_layout.addLayout(config_row)
+        timeline_layout.addWidget(self.config_marker_label, 1, 0)
+        timeline_layout.addWidget(self.configuration_timeline, 1, 1)
+        main_layout.addWidget(timeline)
         return page
     def create_entries_page(self) -> QWidget:
         page = QWidget()
@@ -2378,15 +2507,30 @@ class MainWindow(QMainWindow):
             return
         day = self.date_input.date().toPython()
         centre = self.centre_input.currentText()
-        key = (day, centre)
+        flight_level = self.flight_level_input.value()
+        key = (day, centre, flight_level)
         if self._timeline_key == key:
             return
         self._timeline_key = key
         changes = configuration_changes(
-            self.airspace, day, None if centre == "All centres" else centre
+            self.airspace, day,
+            centre=None if centre == "All centres" else centre,
+            flight_level=flight_level,
         )
         self.configuration_timeline.set_changes(changes)
-        self.config_marker_label.setText(f"COS changes ({len(changes)})")
+        # Multiple centres may change at the same minute, but the timeline
+        # draws one marker per minute; count the markers rather than events.
+        marker_count = len({change.minute for change in changes})
+        self.config_marker_label.setText(
+            f"Configuration changes · FL{flight_level} ({marker_count})"
+        )
+        self.config_marker_label.setToolTip(
+            f"{len(changes)} relevant COS/CFG transitions at "
+            f"{marker_count} distinct times for FL{flight_level}. "
+            "Only transitions changing sectors visible at this level and "
+            "the selected Centre are shown. Window, Step and entry "
+            "detector parameters do not alter COS events."
+        )
 
     def eventFilter(self, watched, event) -> bool:
         if (
@@ -2870,6 +3014,11 @@ class MainWindow(QMainWindow):
                 font-size: 15px;
                 font-weight: 700;
                 min-width: 48px;
+            }
+            QLabel#configurationChangesLabel {
+                color: #243b53;
+                font-size: 13px;
+                font-weight: 600;
             }
             QFrame#topNav,
             QFrame#panel,

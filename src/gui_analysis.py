@@ -9,19 +9,23 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from src.services.analysis_features import ConfigurationChange, ExitAssessment, Hotspot, position_at
+from src.services.analysis_features import (
+    ConfigurationChange, ExitAssessment, Hotspot, flight_inspector_display_sector,
+    position_at,
+)
 
 
 class ConfigurationTimeline(QWidget):
-    """Clickable true-time COS events, separate from the stepped simulation slider."""
+    """Clickable true-time COS events, aligned to the simulation slider width."""
     change_clicked = Signal(int)
+    _EDGE_PAD = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.by_minute: dict[int, list[ConfigurationChange]] = {}
         self.setMinimumHeight(44)
         self.setMouseTracking(True)
-        self.setToolTip("COS configuration transitions. Click a marker to jump to its exact minute.")
+        self.setToolTip("Configuration changes. Click a marker to jump to its exact minute.")
 
     def set_changes(self, changes: list[ConfigurationChange]) -> None:
         grouped = defaultdict(list)
@@ -31,7 +35,8 @@ class ConfigurationTimeline(QWidget):
         self.update()
 
     def _x(self, minute: int) -> float:
-        return 13 + minute * max(1, self.width() - 26) / 1440
+        span = max(1, self.width() - 2 * self._EDGE_PAD)
+        return self._EDGE_PAD + minute * span / 1440
 
     def _nearest(self, x: float) -> int | None:
         if not self.by_minute:
@@ -44,7 +49,7 @@ class ConfigurationTimeline(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         y = 15
         p.setPen(QPen(QColor("#b8c3d3"), 2))
-        p.drawLine(13, y, self.width() - 13, y)
+        p.drawLine(self._EDGE_PAD, y, self.width() - self._EDGE_PAD, y)
         p.setFont(QFont("Arial", 9))
         for hour in (0, 6, 12, 18, 24):
             x = round(self._x(hour * 60))
@@ -62,7 +67,7 @@ class ConfigurationTimeline(QWidget):
     def mouseMoveEvent(self, event) -> None:
         minute = self._nearest(event.position().x())
         if minute is None:
-            self.setToolTip("COS configuration transitions. Click a marker to jump to its exact minute.")
+            self.setToolTip("Configuration changes. Click a marker to jump to its exact minute.")
             self.setCursor(Qt.CursorShape.ArrowCursor)
         else:
             details = "\n".join(change.summary for change in self.by_minute[minute])
@@ -356,10 +361,6 @@ class FlightInspectorDialog(QDialog):
             font-size: 18px;
             font-weight: 700;
         }
-        QLabel#inspectorStatDetail {
-            color: #65758b;
-            font-size: 11px;
-        }
         QFrame#inspectorMeta {
             background: #e7eef8;
             border: 1px solid #d3e0f0;
@@ -404,14 +405,6 @@ class FlightInspectorDialog(QDialog):
             border: 1px solid #dce5f0;
             border-radius: 6px;
         }
-        QLabel#inspectorNote {
-            color: #53667d;
-            font-size: 12px;
-        }
-        QLabel#inspectorHelp {
-            color: #61748a;
-            font-size: 12px;
-        }
         QPushButton#inspectorFit, QPushButton#inspectorClose {
             min-height: 24px;
             padding: 8px 18px;
@@ -444,15 +437,41 @@ class FlightInspectorDialog(QDialog):
         return label
 
     @classmethod
-    def _stat(cls, title: str, value: str, detail: str) -> QFrame:
+    def _stat(cls, title: str, value: str) -> QFrame:
         card = QFrame()
         card.setObjectName("inspectorStat")
         body = QVBoxLayout(card)
         body.setContentsMargins(15, 11, 15, 11)
         body.setSpacing(4)
-        body.addWidget(cls._label(title.upper(), "inspectorStatLabel"))
-        body.addWidget(cls._label(value, "inspectorStatValue"))
-        body.addWidget(cls._label(detail, "inspectorStatDetail"))
+        body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        title_label = cls._label(title.upper(), "inspectorStatLabel")
+        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        value_label = cls._label(value, "inspectorStatValue")
+        value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        body.addWidget(title_label)
+        body.addWidget(value_label)
+        return card
+
+    @classmethod
+    def _flight_sector_stat(cls, flight_id: str, sector_name: str) -> QFrame:
+        """Two inline label/value pairs in a single card."""
+        card = QFrame()
+        card.setObjectName("inspectorStat")
+        body = QVBoxLayout(card)
+        body.setContentsMargins(12, 10, 12, 10)
+        body.setSpacing(3)
+        body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        for title, value in (("FLIGHT", flight_id), ("SECTOR", sector_name)):
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(9)
+            line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            line.addWidget(cls._label(title, "inspectorStatLabel"))
+            line.addWidget(cls._label(value, "inspectorStatValue"))
+            body.addLayout(line)
+
         return card
 
     @classmethod
@@ -477,7 +496,17 @@ class FlightInspectorDialog(QDialog):
     ):
         super().__init__(parent)
         self.setObjectName("flightInspectorDialog")
-        self.setWindowTitle(f"Flight Inspector · {entry.flight_identifier}")
+        # Use the SO6 call sign as the readable flight ID. Keep the numeric
+        # flight_identifier unchanged for all trajectory and entry lookups.
+        flight_id = str(entry.call_sign or "").strip()
+        if not flight_id or flight_id in {"-", "?", "N/A"}:
+            flight_id = next(
+                (str(segment.call_sign).strip()
+                 for segment in trajectory.segments
+                 if str(segment.call_sign).strip() not in {"", "-", "?", "N/A"}),
+                str(entry.flight_identifier),
+            )
+        self.setWindowTitle(f"Flight Inspector · {flight_id}")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(self.STYLE)
         self.resize(1080, 790)
@@ -488,13 +517,6 @@ class FlightInspectorDialog(QDialog):
         main.setSpacing(12)
 
         main.addWidget(self._label("FLIGHT INSPECTOR", "inspectorEyebrow"))
-        main.addWidget(self._label(
-            f"Flight {entry.flight_identifier}", "inspectorTitle"
-        ))
-        main.addWidget(self._label(
-            f"Sector {entry.sector_name}  ·  {entry.entry_time:%d/%m/%Y}  ·  "
-            "SO6 trajectory excerpt", "inspectorSubtitle"
-        ))
 
         duration = max(0, round(entry.duration_seconds))
         minutes, seconds = divmod(duration, 60)
@@ -502,42 +524,30 @@ class FlightInspectorDialog(QDialog):
         duration_label = (f"{hours}h {minutes:02d}m {seconds:02d}s" if hours
                           else f"{minutes}m {seconds:02d}s")
 
-        summary = QHBoxLayout()
-        summary.setSpacing(10)
-        for title, value, detail in (
-            ("Entry time", entry.entry_time.strftime("%H:%M:%S"), "Detector timestamp"),
-            ("End of stay", entry.exit_time.strftime("%H:%M:%S"), "Detector timestamp"),
-            ("Duration", duration_label, f"{entry.duration_seconds:.0f} seconds"),
-            ("SO6 legs", str(len(trajectory.segments)), "Whole flight"),
-        ):
-            summary.addWidget(self._stat(title, value, detail), 1)
-        main.addLayout(summary)
-
+        # SO6 positions remain necessary to render the proper sector projection,
+        # although flight levels are no longer displayed as a separate card.
         in_pos = position_at(trajectory, entry.entry_time)
         out_pos = position_at(trajectory, entry.exit_time)
-        in_label = f"FL{in_pos.flight_level:.0f}" if in_pos else "Not available"
-        out_label = f"FL{out_pos.flight_level:.0f}" if out_pos else "Not available"
-        meta = QFrame()
-        meta.setObjectName("inspectorMeta")
-        meta_row = QHBoxLayout(meta)
-        meta_row.setContentsMargins(14, 7, 14, 7)
-        meta_row.setSpacing(22)
-        meta_row.addWidget(self._label(f"Entry level: {in_label}", "inspectorMetaText"))
-        meta_row.addWidget(self._label(f"Exit level: {out_label}", "inspectorMetaText"))
-        meta_row.addStretch()
-        main.addWidget(meta)
+
+        summary = QHBoxLayout()
+        summary.setSpacing(10)
+        summary.addWidget(self._flight_sector_stat(flight_id, entry.sector_name), 1)
+        for title, value in (
+            ("Entry time", entry.entry_time.strftime("%H:%M:%S")),
+            ("Exit time", entry.exit_time.strftime("%H:%M:%S")),
+            ("Duration", duration_label),
+        ):
+            summary.addWidget(self._stat(title, value), 1)
+        main.addLayout(summary)
 
         reason = QFrame()
         reason.setObjectName("inspectorReason")
         reason_body = QVBoxLayout(reason)
         reason_body.setContentsMargins(14, 9, 14, 9)
-        reason_body.setSpacing(3)
+        reason_body.setSpacing(0)
         reason_body.addWidget(self._label(
             f"END REASON  ·  {exit_assessment.label}", "inspectorReasonLabel"
         ))
-        reason_text = self._label(exit_assessment.description, "inspectorReasonDetail")
-        reason_text.setWordWrap(True)
-        reason_body.addWidget(reason_text)
         main.addWidget(reason)
 
         map_card = QFrame()
@@ -552,14 +562,14 @@ class FlightInspectorDialog(QDialog):
         if exit_assessment.kind in {"sector_closed", "configuration_change"}:
             end_colour, end_label, end_shape = "#d97706", "Deactivated", "square"
         elif exit_assessment.kind in {"boundary_exit", "vertical_exit"}:
-            end_colour, end_label, end_shape = "#e36236", "Volume exit", "circle"
+            end_colour, end_label, end_shape = "#e36236", "Exit", "circle"
         else:
             end_colour, end_label, end_shape = "#64748b", "End (unverified)", "square"
         for colour, label, shape in (
-            ("#155eef", "Route", "circle"),
+            ("#155eef", "Trajectory", "circle"),
             ("#059669", "Entry", "circle"),
             (end_colour, end_label, end_shape),
-            ("#7c3aed", "Sector boundary", "circle"),
+            ("#7c3aed", "Sector", "circle"),
         ):
             heading.addWidget(self._legend(colour, label, shape))
         map_body.addLayout(heading)
@@ -572,18 +582,7 @@ class FlightInspectorDialog(QDialog):
         map_body.addWidget(self.map, 1)
         main.addWidget(map_card, 1)
 
-        note = self._label(
-            "Markers show SO6-interpolated positions at the detector's timestamps; "
-            "they are not recalculated crossings. A square indicates a sector "
-            "deactivation or an unverified end of stay. The outline uses entry FL "
-            "(vertical boundaries are not visible). Missing SO6 positions are not drawn.",
-            "inspectorNote",
-        )
-        note.setWordWrap(True)
-        main.addWidget(note)
-
         actions = QHBoxLayout()
-        actions.addWidget(self._label("Drag to pan  ·  Scroll to zoom", "inspectorHelp"))
         actions.addStretch()
         fit = QPushButton("Fit route")
         fit.setObjectName("inspectorFit")
@@ -596,8 +595,9 @@ class FlightInspectorDialog(QDialog):
         actions.addWidget(close)
         main.addLayout(actions)
 
-        fl = round(in_pos.flight_level) if in_pos else 350
-        self.map.set_sectors([sector] if sector is not None else [], fl)
+        display_sector = flight_inspector_display_sector(sector, in_pos, out_pos)
+        fit_level = round(in_pos.flight_level) if in_pos else (round(out_pos.flight_level) if out_pos else 350)
+        self.map.set_sectors([display_sector] if display_sector is not None else [], fit_level)
         self.map.highlight_sector(entry.sector_name)
         self.map.display_flight_path(trajectory, entry, exit_assessment)
         QTimer.singleShot(0, self.map.fit_to_sectors)

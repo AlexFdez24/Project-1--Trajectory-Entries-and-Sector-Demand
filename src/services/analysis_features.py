@@ -6,7 +6,7 @@ from typing import Mapping
 from shapely.geometry import Point
 
 from src.models.entry import Entry
-from src.models.sectors import Airspace
+from src.models.sectors import Airspace, OperationalSector
 from src.models.trajectory import Trajectory, TrajectorySegment
 from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 
@@ -162,6 +162,47 @@ class ConfigurationChange:
         return f"{self.centre}: {before} → {after}{suffix}"
 
 
+def flight_inspector_display_sector(
+    sector: OperationalSector | None,
+    entry_position: TrackPoint | None,
+    exit_position: TrackPoint | None,
+) -> OperationalSector | None:
+    """Return a *display-only* sector for the flight's vertical interval.
+
+    This is a 2D projection of the airblocks intersecting the FL range
+    between entry and end-of-stay. It is deliberately NOT a single-FL slice.
+    Closed boundaries here are only for drawing: an end point exactly at
+    the top of a volume must not make the sector vanish. The operational
+    detector still uses its original half-open vertical intervals.
+    """
+    if sector is None:
+        return None
+
+    levels = [
+        position.flight_level
+        for position in (entry_position, exit_position)
+        if position is not None
+    ]
+    if not levels:
+        return sector
+
+    low, high = min(levels), max(levels)
+    tolerance = 1e-6
+    relevant = [
+        volume for volume in sector.volumes
+        if volume.top_level >= low - tolerance
+        and volume.bottom_level <= high + tolerance
+    ]
+    if not relevant:
+        return sector
+    return OperationalSector(
+        name=sector.name,
+        volumes=relevant,
+        is_collapsed=sector.is_collapsed,
+        elementary_sector_names=list(sector.elementary_sector_names),
+    )
+
+
 def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoint]:
     return (
         TrackPoint(datetime.combine(segment.date_begin, segment.time_begin),
@@ -202,9 +243,21 @@ def relevant_segments(
 
 
 def configuration_changes(
-    airspace: Airspace, day: date, centre: str | None = None
+    airspace: Airspace,
+    day: date,
+    centre: str | None = None,
+    flight_level: int | None = None,
 ) -> list[ConfigurationChange]:
-    """Find actual COS transitions, including closures, within one day.
+    """Return COS events that change the operational sectors visible at a given FL.
+
+    The optional flight_level uses exactly the same half-open vertical rule as
+    Overview (Volume.contains_level). A transition is omitted if the *visible*
+    set of operational sector names is identical before and after it, even if
+    COS changes configuration names or sectors at other flight levels.
+
+    With flight_level=None the original, unfiltered COS event list is retained
+    for backwards compatibility. Neither Window nor Step modifies COS events:
+    they affect traffic analysis/sampling, whereas events have exact times.
 
     COS periods use half-open [start, end); their end includes the source's
     final minute, as implemented in OpeningPeriod.end.
@@ -215,6 +268,28 @@ def configuration_changes(
     for period in airspace.opening_periods:
         if (centre is None or period.acc_name == centre) and period.start < end and period.end > start:
             periods_by_centre[period.acc_name].append(period)
+
+    # Cache the FL check across all configurations and timestamps. Do not
+    # calculate polygons: Overview only checks the sector's vertical volumes.
+    visible_by_name: dict[str, bool] = {}
+
+    def visible_sectors(config) -> set[str]:
+        if config is None:
+            return set()
+        if flight_level is None:
+            return set(config.sector_names)
+        result = set()
+        for name in config.sector_names:
+            if name not in visible_by_name:
+                sector = airspace.operational_sector(name)
+                visible_by_name[name] = sector is not None and any(
+                    volume.contains_level(flight_level)
+                    for volume in sector.volumes
+                )
+            if visible_by_name[name]:
+                result.add(name)
+        return result
+
     events = []
     for acc, periods in periods_by_centre.items():
         moments = sorted({moment for p in periods for moment in (p.start, p.end)
@@ -233,8 +308,11 @@ def configuration_changes(
             new_name = new.name if new else None
             if old_name == new_name:
                 continue
-            old_sectors = set(old.sector_names) if old else set()
-            new_sectors = set(new.sector_names) if new else set()
+            old_sectors = visible_sectors(old)
+            new_sectors = visible_sectors(new)
+            if flight_level is not None and old_sectors == new_sectors:
+                # No visible difference at this FL: do not draw a marker.
+                continue
             events.append(ConfigurationChange(
                 minute=int((moment - start).total_seconds() // 60),
                 centre=acc,
