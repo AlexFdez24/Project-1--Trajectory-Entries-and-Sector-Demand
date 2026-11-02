@@ -8,7 +8,7 @@ import numpy as np
 import pyqtgraph.opengl as gl
 from OpenGL import GL
 from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
-from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -118,6 +118,12 @@ GROUND_MARGIN = 0.18
 WIDE_GROUND_MARGIN = 2.5
 MAX_GROUND_LATITUDE = 80.0
 TRAFFIC_LEAD = timedelta(minutes=8)
+# Playback: between two time steps the aircraft glide to their new position instead of jumping.
+# Steps longer than MAX_ANIMATED_STEP (or backwards, e.g. the loop back to 00:00) still jump.
+ANIMATION_FRAME_MS = 33
+ANIMATION_FILL = 0.92  # part of the playback interval used by the movement
+MAX_ANIMATED_STEP = timedelta(minutes=30)
+TRAIL_SECONDS = 180.0
 
 
 @dataclass(frozen=True)
@@ -149,6 +155,7 @@ LEVEL_PLANE_COLOR = "#0284c7"
 FOOTPRINT_COLOR = "#1e3a5f"
 GRATICULE_COLOR = "#64748b"
 TRAFFIC_COLOR = "#1f2937"
+TRAIL_COLOR = "#475569"
 FLIGHT_PATH_COLOR = "#475569"
 FLIGHT_INSIDE_COLOR = "#7c3aed"
 ENTRY_COLOR = "#16a34a"
@@ -492,6 +499,8 @@ class _ViewState:
     entries: list = field(default_factory=list)
     window: tuple[datetime, datetime] | None = None
     overlays_visible: bool = True
+    # Moment at which the traffic is drawn: the window start, or in between while animating.
+    traffic_time: datetime | None = None
 
 
 # ==================================================================================================
@@ -530,6 +539,13 @@ class SectorMap3DView(QWidget):
         self.hover_timer.setSingleShot(True)
         self.hover_timer.setInterval(70)
         self.hover_timer.timeout.connect(self.update_hover)
+        # Playback animation (see set_playback / show_entries).
+        self.playback_interval_ms = 0
+        self.animation: tuple[datetime, datetime, float] | None = None  # from, to, duration ms
+        self.animation_clock = QElapsedTimer()
+        self.animation_timer = QTimer(self)
+        self.animation_timer.setInterval(ANIMATION_FRAME_MS)
+        self.animation_timer.timeout.connect(self.animation_step)
 
         self.build_ui()
         self.build_scene()
@@ -566,7 +582,15 @@ class SectorMap3DView(QWidget):
         self.terrain_input.setToolTip("Physical map tiles on the ground (needs internet).")
         self.traffic_input = QCheckBox("Traffic")
         self.traffic_input.setChecked(True)
-        self.traffic_input.setToolTip("Aircraft positions (SO6) at the start of the window.")
+        self.traffic_input.setToolTip(
+            "Aircraft positions (SO6) at the start of the window.\n"
+            "During Play they move continuously between time steps."
+        )
+        self.trails_input = QCheckBox("Trails")
+        self.trails_input.setChecked(True)
+        self.trails_input.setToolTip(
+            f"Short line behind each aircraft: where it was in the last {TRAIL_SECONDS / 60:.0f} minutes."
+        )
         self.flights_input = QCheckBox("Sector flights")
         self.flights_input.setChecked(True)
         self.flights_input.setToolTip(
@@ -578,6 +602,7 @@ class SectorMap3DView(QWidget):
             (self.level_plane_input, "level"),
             (self.terrain_input, "ground"),
             (self.traffic_input, "traffic"),
+            (self.trails_input, "traffic"),
             (self.flights_input, "flights"),
         ):
             checkbox.toggled.connect(lambda _checked, f=flag: self.mark_dirty(f))
@@ -660,6 +685,8 @@ class SectorMap3DView(QWidget):
 
         self.traffic_item = gl.GLScatterPlotItem(pxMode=True, glOptions=SOLID_OPTIONS)
         self.traffic_item.setDepthValue(TRAFFIC_DEPTH)
+        self.trail_item = gl.GLLinePlotItem(mode="lines", glOptions=TRANSLUCENT_OPTIONS)
+        self.trail_item.setDepthValue(TRAFFIC_DEPTH - 1)
         self.path_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
         self.path_item.setDepthValue(TRAFFIC_DEPTH)
         self.inside_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
@@ -672,15 +699,16 @@ class SectorMap3DView(QWidget):
         for item in (
             self.ground_item, self.terrain_wide_item, self.terrain_item, self.graticule_item,
             self.footprint_item,
-            self.level_plane_item, self.level_cut_item, self.traffic_item, self.path_item,
-            self.inside_item, self.marker_item, self.label_layer,
+            self.level_plane_item, self.level_cut_item, self.traffic_item, self.trail_item,
+            self.path_item, self.inside_item, self.marker_item, self.label_layer,
         ):
             item.setVisible(False)
             canvas.addItem(item)
         self.label_layer.setVisible(True)
         # Items whose height must follow the vertical exaggeration.
         self.scaled_items = [
-            self.level_plane_item, self.level_cut_item, self.traffic_item, self.path_item,
+            self.level_plane_item, self.level_cut_item, self.traffic_item, self.trail_item,
+            self.path_item,
             self.inside_item, self.marker_item, self.label_layer,
         ]
 
@@ -717,6 +745,7 @@ class SectorMap3DView(QWidget):
         """New data loaded: forget the cached geometry and the traffic index."""
         self.trajectories = list(trajectories)
         self.traffic = None
+        self.stop_animation()
         self.projection = None
         self.geometry_cache.clear()
         self.fitted_bounds = None
@@ -732,10 +761,31 @@ class SectorMap3DView(QWidget):
         """Window shown in the GUI and the entries of the selected sector in it."""
         window = (start, end)
         if window != self.state.window:
+            previous = self.state.traffic_time
             self.state.window = window
-            self.mark_dirty("traffic")
+            step = start - previous if previous is not None else None
+            if (
+                self.playback_interval_ms > 0
+                and step is not None
+                and timedelta(0) < step <= MAX_ANIMATED_STEP
+                and self.isVisible()
+                and self.traffic_input.isChecked()
+                and self.projection is not None
+            ):
+                # Glide from where the aircraft are drawn now (maybe mid-animation).
+                self.start_animation(previous, start)
+            else:
+                self.stop_animation()
+                self.state.traffic_time = start
         self.state.entries = list(entries) if sector_name else []
-        self.mark_dirty("flights")
+        # The aircraft of the selected sector are highlighted, so redraw the traffic too.
+        self.mark_dirty("traffic", "flights")
+
+    def set_playback(self, interval_ms: int) -> None:
+        """Time step period of the GUI playback in ms; 0 when stopped (aircraft jump)."""
+        self.playback_interval_ms = max(0, int(interval_ms))
+        if not self.playback_interval_ms:
+            self.stop_animation()
 
     def fit_to_sectors(self) -> None:
         self.fit_camera(elevation=35.0)
@@ -1190,6 +1240,40 @@ class SectorMap3DView(QWidget):
         )
 
     # ------------------------------------------------------------------
+    # Playback animation
+    # ------------------------------------------------------------------
+    def start_animation(self, origin: datetime, target: datetime) -> None:
+        duration = max(ANIMATION_FRAME_MS, self.playback_interval_ms * ANIMATION_FILL)
+        self.animation = (origin, target, duration)
+        self.animation_clock.start()
+        if not self.animation_timer.isActive():
+            self.animation_timer.start()
+
+    def stop_animation(self) -> None:
+        """Finish at once: the traffic is drawn at the target (window start)."""
+        self.animation_timer.stop()
+        if self.animation is not None:
+            self.state.traffic_time = self.animation[1]
+            self.animation = None
+            self.mark_dirty("traffic")
+
+    def animation_step(self) -> None:
+        if self.animation is None or not self.isVisible():
+            self.stop_animation()
+            return
+        origin, target, duration = self.animation
+        fraction = min(1.0, self.animation_clock.elapsed() / duration)
+        self.state.traffic_time = origin + (target - origin) * fraction
+        if fraction >= 1.0:
+            self.animation_timer.stop()
+            self.animation = None
+        if self.projection is None:
+            return
+        self.update_traffic()
+        self.update_status_text()
+        self.canvas.update()
+
+    # ------------------------------------------------------------------
     # Traffic
     # ------------------------------------------------------------------
     def traffic_index(self) -> TrafficIndex | None:
@@ -1207,25 +1291,56 @@ class SectorMap3DView(QWidget):
 
     def update_traffic(self) -> None:
         self.traffic_count = 0
-        if not self.traffic_input.isChecked() or self.state.window is None:
+        moment = self.state.traffic_time
+        if moment is None and self.state.window is not None:
+            moment = self.state.traffic_time = self.state.window[0]
+        if not self.traffic_input.isChecked() or moment is None:
             self.traffic_item.setVisible(False)
+            self.trail_item.setVisible(False)
             return
         traffic = self.traffic_index()
         rectangle = self.wide_ground_rectangle()  # aircraft over the whole visible map
         if traffic is None or rectangle is None:
             self.traffic_item.setVisible(False)
+            self.trail_item.setVisible(False)
             return
-        snapshot = traffic.positions_at(self.state.window[0])
-        points = self.scene_points(snapshot.longitude, snapshot.latitude, snapshot.flight_level)
         min_x, min_y, max_x, max_y = rectangle
-        inside = (
-            (points[:, 0] >= min_x) & (points[:, 0] <= max_x)
-            & (points[:, 1] >= min_y) & (points[:, 1] <= max_y)
-        )
+
+        def within(points: np.ndarray) -> np.ndarray:
+            return (
+                (points[:, 0] >= min_x) & (points[:, 0] <= max_x)
+                & (points[:, 1] >= min_y) & (points[:, 1] <= max_y)
+            )
+
+        snapshot = traffic.positions_at(moment)
+        points = self.scene_points(snapshot.longitude, snapshot.latitude, snapshot.flight_level)
+        inside = within(points)
         self.traffic_count = int(inside.sum())
-        _set_points(
-            self.traffic_item, points[inside], color=_rgba(TRAFFIC_COLOR, 0.85), size=4.5
+        # Aircraft of the flights entering the selected sector: bigger and in the sector colour.
+        sector_flights = {entry.flight_identifier for entry in self.state.entries}
+        highlighted = (
+            np.isin(snapshot.flight_identifiers, list(sector_flights))
+            if sector_flights and self.flights_input.isChecked()
+            else np.zeros(len(points), dtype=bool)
         )
+        colors = np.tile(_rgba(TRAFFIC_COLOR, 0.85), (len(points), 1)).astype(np.float32)
+        colors[highlighted] = _rgba(FLIGHT_INSIDE_COLOR, 1.0)
+        sizes = np.where(highlighted, 8.0, 4.5).astype(np.float32)
+        _set_points(
+            self.traffic_item, points[inside], color=colors[inside], size=sizes[inside]
+        )
+
+        if self.trails_input.isChecked():
+            pairs = traffic.trails_at(moment, TRAIL_SECONDS)
+            pairs = self.scene_points(pairs[:, 0], pairs[:, 1], pairs[:, 2]) if len(pairs) else pairs
+            if len(pairs):
+                keep = within(pairs[1::2])  # by the newer end of each pair
+                pairs = pairs.reshape(-1, 2, 3)[keep].reshape(-1, 3)
+            _set_lines(
+                self.trail_item, pairs, color=_rgba(TRAIL_COLOR, 0.55), width=1.2, antialias=True
+            )
+        else:
+            self.trail_item.setVisible(False)
 
     def update_flights(self) -> None:
         self.flight_count = 0
@@ -1270,8 +1385,9 @@ class SectorMap3DView(QWidget):
 
     def update_status_text(self) -> None:
         parts = []
-        if self.state.window is not None and self.traffic_input.isChecked():
-            parts.append(f"{self.traffic_count} aircraft at {self.state.window[0]:%H:%M}")
+        moment = self.state.traffic_time or (self.state.window[0] if self.state.window else None)
+        if moment is not None and self.traffic_input.isChecked():
+            parts.append(f"{self.traffic_count} aircraft at {moment:%H:%M}")
         if self.state.selected and self.flights_input.isChecked():
             parts.append(f"{self.flight_count} flights into {self.state.selected}")
         self.scene_status.setText("  ·  ".join(parts))

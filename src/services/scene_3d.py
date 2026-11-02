@@ -576,12 +576,16 @@ class TrafficIndex:
         fraction = np.clip(fraction, 0.0, 1.0)[:, None]
         return self._start[indexes] + fraction * (self._end[indexes] - self._start[indexes])
 
-    def positions_at(self, moment: datetime) -> TrafficSnapshot:
-        t = to_seconds(moment)
+    def _active_indexes(self, t: float) -> np.ndarray:
+        """Segment covering t of every flight in the air at t (at most one per flight)."""
         indexes = np.nonzero((self._t0 <= t) & (t < self._t1))[0]
         # A flight has at most one segment covering t; keep the first one just in case.
         _, unique = np.unique(self._flight[indexes], return_index=True)
-        indexes = indexes[unique]
+        return indexes[unique]
+
+    def positions_at(self, moment: datetime) -> TrafficSnapshot:
+        t = to_seconds(moment)
+        indexes = self._active_indexes(t)
         points = self._interpolate(indexes, np.full(len(indexes), t))
         return TrafficSnapshot(
             flight_identifiers=self._flight[indexes],
@@ -589,6 +593,35 @@ class TrafficIndex:
             latitude=points[:, 1],
             flight_level=points[:, 2],
         )
+
+    def trails_at(self, moment: datetime, seconds: float) -> np.ndarray:
+        """Where every airborne aircraft has been during the last *seconds* before *moment*.
+
+        Returned as GL "lines" pairs (2k x 3: longitude, latitude, flight level). The trail
+        follows the current segment and, when it is shorter than *seconds*, the previous
+        segment of the same flight too (one level back is enough for short trails).
+        """
+        t = to_seconds(moment)
+        indexes = self._active_indexes(t)
+        if len(indexes) == 0 or seconds <= 0:
+            return np.zeros((0, 3))
+        since = t - seconds
+        head = self._interpolate(indexes, np.full(len(indexes), t))
+        tail = self._interpolate(indexes, np.maximum(self._t0[indexes], since))
+        pairs = [np.stack((tail, head), axis=1).reshape(-1, 3)]
+
+        previous = indexes - 1
+        valid = (
+            (previous >= 0)
+            & (self._t0[indexes] > since)
+            & (self._flight[np.maximum(previous, 0)] == self._flight[indexes])
+        )
+        previous = previous[valid]
+        if len(previous):
+            start = self._interpolate(previous, np.maximum(self._t0[previous], since))
+            end = self._end[previous]
+            pairs.append(np.stack((start, end), axis=1).reshape(-1, 3))
+        return np.concatenate(pairs)
 
     def path(self, flight_identifier: int, start: datetime, end: datetime) -> np.ndarray:
         bounds = self._slices.get(flight_identifier)

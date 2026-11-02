@@ -2445,10 +2445,13 @@ class MainWindow(QMainWindow):
         if self.time_slider.value() >= last_time:
             self.time_slider.setValue(0)
         self.playback_timer.start()
+        self.sector_map.set_playback(self.playback_timer.interval())
         self.play_button.setText("⏸ Pause")
 
     def stop_playback(self) -> None:
         self.playback_timer.stop()
+        if hasattr(self, "sector_map"):
+            self.sector_map.set_playback(0)
         if hasattr(self, "play_button"):
             self.play_button.setText("▶ Play")
 

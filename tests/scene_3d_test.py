@@ -218,3 +218,42 @@ def test_unknown_flight_has_no_path():
     traffic = make_traffic()
     assert len(traffic.path(99, datetime(2016, 7, 28, 10), datetime(2016, 7, 28, 11))) == 0
     assert traffic.call_signs == {7: "CS7"}
+
+
+def test_trail_inside_the_current_segment():
+    pairs = make_traffic().trails_at(datetime(2016, 7, 28, 10, 5), seconds=120)
+    # One pair: from two minutes ago to the current position.
+    assert pairs.shape == (2, 3)
+    assert pairs[0] == pytest.approx([18, 0, 130])
+    assert pairs[1] == pytest.approx([30, 0, 150])
+
+
+def test_trail_continues_on_the_previous_segment():
+    pairs = make_traffic().trails_at(datetime(2016, 7, 28, 10, 11), seconds=120)
+    # Current segment (from its start) plus the end of the previous one, same flight.
+    assert pairs.shape == (4, 3)
+    assert pairs[0] == pytest.approx([60, 0, 200])
+    assert pairs[1] == pytest.approx([60, 6, 200])
+    assert pairs[2] == pytest.approx([54, 0, 190])
+    assert pairs[3] == pytest.approx([60, 0, 200])
+
+
+def test_trail_never_joins_two_different_flights():
+    other = Trajectory(
+        flight_identifier=8,
+        segments=[segment(8, 1, time(9, 0), time(10, 0), (0, 0), (10, 10), 300, 300)],
+    )
+    late = Trajectory(
+        flight_identifier=9,
+        segments=[segment(9, 1, time(10, 0), time(10, 30), (0, 0), (30, 0), 300, 300)],
+    )
+    pairs = TrafficIndex([other, late]).trails_at(datetime(2016, 7, 28, 10, 1), seconds=300)
+    assert pairs.shape == (2, 3)
+    assert pairs[0] == pytest.approx([0, 0, 300])
+    assert pairs[1] == pytest.approx([1, 0, 300])
+
+
+def test_no_trail_without_traffic_or_length():
+    traffic = make_traffic()
+    assert len(traffic.trails_at(datetime(2016, 7, 28, 9, 0), seconds=60)) == 0
+    assert len(traffic.trails_at(datetime(2016, 7, 28, 10, 5), seconds=0)) == 0

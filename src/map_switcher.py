@@ -43,6 +43,7 @@ class SectorMapSwitcher(QWidget):
         self._last_trajectories: list | None = None
         self._last_entries: tuple | None = None
         self._overlays_visible = True
+        self._playback_interval_ms = 0
 
         self.stack = QStackedWidget()
         self.stack.addWidget(map_2d)
@@ -161,6 +162,7 @@ class SectorMapSwitcher(QWidget):
         if self._last_sectors is not None:
             view.set_sectors(*self._last_sectors)
         view.set_sector_overlays_visible(self._overlays_visible)
+        view.set_playback(self._playback_interval_ms)
         view.set_sector_statuses(self._last_statuses)
         view.highlight_sector(self._last_selected)
         if self._last_entries is not None:
@@ -210,6 +212,12 @@ class SectorMapSwitcher(QWidget):
         self._last_entries = (sector_name, list(entries), start, end)
         if self.map_3d is not None:
             self.map_3d.show_entries(*self._last_entries)
+
+    def set_playback(self, interval_ms: int) -> None:
+        """Playback period in ms (0 = stopped): the 3D view animates the aircraft meanwhile."""
+        self._playback_interval_ms = interval_ms
+        if self.map_3d is not None:
+            self.map_3d.set_playback(interval_ms)
 
     def fit_to_sectors(self) -> None:
         self.current_view().fit_to_sectors()
