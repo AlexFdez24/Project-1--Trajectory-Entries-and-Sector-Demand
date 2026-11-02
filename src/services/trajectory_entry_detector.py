@@ -215,6 +215,31 @@ class _ActiveSectorSchedule:
         start, end = intervals[index]
         return start <= moment < end
 
+    def active_period(
+        self,
+        sector_name: str,
+        moment: datetime,
+    ) -> tuple[datetime, datetime] | None:
+        """Merged [start, end) period in which the sector is open at *moment*.
+
+        Returns None when the sector is closed at that moment. Consecutive
+        configurations that keep the sector open form a single period, so a
+        configuration change alone never ends a period.
+        """
+        intervals = self.intervals.get(sector_name, [])
+        if not intervals:
+            return None
+
+        starts = self.interval_starts[sector_name]
+        index = bisect_right(starts, moment) - 1
+        if index < 0:
+            return None
+
+        start, end = intervals[index]
+        if start <= moment < end:
+            return start, end
+        return None
+
 
 def _merge_intervals(
     intervals: list[Interval],
@@ -416,9 +441,41 @@ def _segment_time(segment: TrajectorySegment, u: float) -> datetime:
     return start + (end - start) * u
 
 
+def _close_at_deactivation(
+    entries: list[Entry],
+    schedule: _ActiveSectorSchedule,
+) -> list[Entry]:
+    """End every visit when its sector stops being active.
+
+    An entry always starts while its sector is open. The visit ends at
+    whichever comes first: the aircraft leaving the sector, or the sector
+    being deactivated. Exit = min(geometric exit, end of the active period).
+    """
+    closed: list[Entry] = []
+
+    for entry in entries:
+        period = schedule.active_period(entry.sector_name, entry.entry_time)
+
+        if period is not None and entry.exit_time > period[1]:
+            exit_time = period[1]
+            entry = Entry(
+                flight_identifier=entry.flight_identifier,
+                call_sign=entry.call_sign,
+                sector_name=entry.sector_name,
+                entry_time=entry.entry_time,
+                exit_time=exit_time,
+                duration_seconds=(exit_time - entry.entry_time).total_seconds(),
+            )
+
+        closed.append(entry)
+
+    return closed
+
+
 def _merge_entries(
     entries: list[Entry],
     reentry_time_seconds: float,
+    schedule: _ActiveSectorSchedule | None = None,
 ) -> list[Entry]:
     if not entries:
         return []
@@ -445,6 +502,14 @@ def _merge_entries(
                 gap <= 1e-6
                 or (reentry_time_seconds > 0 and gap < reentry_time_seconds)
             )
+
+            # A visit closed because the sector was deactivated is never joined
+            # with a visit made after the sector opened again.
+            if same_visit and schedule is not None:
+                same_visit = (
+                    schedule.active_period(current.sector_name, current.entry_time)
+                    == schedule.active_period(entry.sector_name, entry.entry_time)
+                )
 
             if same_visit:
                 exit_time = max(current.exit_time, entry.exit_time)
@@ -574,6 +639,8 @@ def detect_entries(
 
             # Only spatial candidates that are active can create a new entry.
             # Existing TRACKED/IGNORED states are always followed until exit.
+            # A TRACKED visit whose sector closes first is cut at the
+            # deactivation afterwards (_close_at_deactivation).
             sectors_to_check = [
                 name for name in candidate_names if name in active_sectors
             ]
@@ -759,7 +826,10 @@ def detect_entries(
     if progress_callback is not None:
         progress_callback(97)
 
-    entries = _merge_entries(entries, reentry_time_seconds)
+    # The exit is the geometric exit or the deactivation of the sector,
+    # whichever comes first; then re-entries are joined inside one period.
+    entries = _close_at_deactivation(entries, schedule)
+    entries = _merge_entries(entries, reentry_time_seconds, schedule)
 
     result = [
         entry

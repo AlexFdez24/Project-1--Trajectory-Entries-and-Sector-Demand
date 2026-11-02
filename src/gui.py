@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
 from PySide6.QtCore import QThread
-from PySide6.QtCore import QDate, QPointF, QRectF, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPainterPath, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -42,8 +43,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from shapely.ops import polylabel, unary_union
+from src.map_switcher import SectorMapSwitcher
 from src.services.airspace_builder import build_airspace
-from src.services.demand_calculator import EntryWindowIndex
+from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 from src.services.entry_exporter import export_entries_csv
 from src.services.trajectory_entry_detector import detect_entries
 from src.parsers.accs_parser import parse_accs
@@ -74,12 +76,31 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+class EntryDetailsSelectionDelegate(QStyledItemDelegate):
+    """Show selected entry rows in bold black without a selection highlight."""
+
+    def paint(self, painter, option, index) -> None:
+        option = option.__class__(option)
+        if option.state & QStyle.StateFlag.State_Selected:
+            # Keep the whole row selected, but remove the focus rectangle from
+            # the individual cell that received the click.
+            option.state &= ~QStyle.StateFlag.State_HasFocus
+            option.palette.setColor(QPalette.ColorRole.Highlight, QColor("#e8eef8"))
+            option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
+            font = QFont(option.font)
+            font.setBold(True)
+            option.font = font
+        super().paint(painter, option, index)
+
+
 class StatusColourSelectionDelegate(QStyledItemDelegate):
     """Keep each item's foreground colour when its table row is selected."""
 
     def paint(self, painter, option, index) -> None:
         option = option.__class__(option)
         if option.state & QStyle.StateFlag.State_Selected:
+            # Selection belongs to the entire row, not the clicked cell alone.
+            option.state &= ~QStyle.StateFlag.State_HasFocus
             foreground = index.data(Qt.ItemDataRole.ForegroundRole)
             if foreground is not None:
                 option.palette.setBrush(
@@ -91,6 +112,18 @@ class StatusColourSelectionDelegate(QStyledItemDelegate):
                     option.palette.brush(QPalette.ColorRole.Text),
                 )
         super().paint(painter, option, index)
+
+
+def centered_table_item(value: str) -> QTableWidgetItem:
+    """Make all data cells consistent in Overview and Entry details."""
+    item = QTableWidgetItem(value)
+    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    return item
+
+
+def format_capacity(value: float | None) -> str:
+    """Show no more than one decimal, without a redundant trailing zero."""
+    return "-" if value is None else f"{value:.1f}".rstrip("0").rstrip(".")
 
 
 class EntriesThread(QThread):
@@ -139,12 +172,15 @@ class SectorPolygonItem(QGraphicsPolygonItem):
         super().mousePressEvent(event)
 class SectorMapView(QGraphicsView):
     sector_clicked = Signal(str)
+    view_changed = Signal()
     TILE_SIZE = 256
     TILE_ZOOM = 6
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.map_scene = QGraphicsScene(self)
         self.setScene(self.map_scene)
+        world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
+        self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -156,8 +192,12 @@ class SectorMapView(QGraphicsView):
         self.label_positions: dict[str, QPointF] = {}
         self.selected_sector: str | None = None
         self.sector_statuses: dict[str, str] = {}
+        self.overlays_visible = True
         self.map_rect = QRectF()
         self.zoom_level = 0
+        # Pixels kept free at the right of the map while the sector card is open.
+        self.reserved_right_px = 0
+        self.last_click_scene_pos: QPointF | None = None
         self.tile_cache: dict[tuple[int, int, int], QPixmap] = {}
         self.tile_items = {}
         self.pending_tiles = {}
@@ -166,11 +206,22 @@ class SectorMapView(QGraphicsView):
             QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
         )
         self.horizontalScrollBar().valueChanged.connect(
-            lambda _: self.load_visible_tiles()
+            lambda _: self.viewport_changed()
         )
         self.verticalScrollBar().valueChanged.connect(
-            lambda _: self.load_visible_tiles()
+            lambda _: self.viewport_changed()
         )
+
+    def viewport_changed(self) -> None:
+        self.load_visible_tiles()
+        self.view_changed.emit()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Keep the point in scene coordinates: it remains valid after zoom/pan.
+            self.last_click_scene_pos = self.mapToScene(event.position().toPoint())
+        super().mousePressEvent(event)
+
     def coordinate_degrees(self, longitude: float, latitude: float) -> tuple[float, float]:
         lon = float(longitude) / 60.0
         lat = float(latitude) / 60.0
@@ -300,15 +351,49 @@ class SectorMapView(QGraphicsView):
                     self.selected_pen(name) if name == self.selected_sector else self.normal_pen()
                 )
                 item.setBrush(self.status_brush(name, selected=name == self.selected_sector))
-    def set_sectors(self, sectors, flight_level: int) -> None:
-        self.map_scene.clear()
-        self.tile_items = {}
-        self.pending_tiles = {}
+    def set_sector_overlays_visible(self, visible: bool) -> None:
+        """Hide the sector shapes/labels without changing the basemap or Fit."""
+        self.overlays_visible = visible
+        for items in self.sector_items.values():
+            for item in items:
+                item.setVisible(visible)
+        for label in self.sector_labels.values():
+            label.setVisible(visible)
+
+    def reference_bounds(self, sectors, flight_level: int) -> list[tuple[float, float, float, float]]:
+        """Get map bounds from inactive sectors, without drawing their polygons."""
+        bounds = []
+        for sector in sectors:
+            for volume in getattr(sector, "volumes", []):
+                if not volume.contains_level(flight_level):
+                    continue
+                try:
+                    min_lon, min_lat, max_lon, max_lat = volume.polygon.bounds
+                    p1 = self.world_point(min_lon, min_lat)
+                    p2 = self.world_point(max_lon, max_lat)
+                    bounds.append((
+                        min(p1.x(), p2.x()), min(p1.y(), p2.y()),
+                        max(p1.x(), p2.x()), max(p1.y(), p2.y()),
+                    ))
+                except Exception:
+                    continue
+        return bounds
+
+    def set_sectors(self, sectors, flight_level: int, reference_sectors=None) -> None:
+        # Remove only sector graphics. Keep map tiles and in-flight requests so
+        # an empty time interval cannot leave a stray tile or a blank scene.
+        for items in self.sector_items.values():
+            for item in items:
+                self.map_scene.removeItem(item)
+        for label in self.sector_labels.values():
+            self.map_scene.removeItem(label)
         self.sector_items = {}
         self.sector_labels = {}
         self.label_positions = {}
         self.selected_sector = None
         self.sector_statuses = {}
+        self.overlays_visible = True
+
         sector_geometries = []
         bounds = []
         for sector in sectors:
@@ -320,16 +405,19 @@ class SectorMapView(QGraphicsView):
                 min_lon, min_lat, max_lon, max_lat = geometry.bounds
                 p1 = self.world_point(min_lon, min_lat)
                 p2 = self.world_point(max_lon, max_lat)
-                bounds.append(
-                    (
-                        min(p1.x(), p2.x()),
-                        min(p1.y(), p2.y()),
-                        max(p1.x(), p2.x()),
-                        max(p1.y(), p2.y()),
-                    )
-                )
+                bounds.append((
+                    min(p1.x(), p2.x()), min(p1.y(), p2.y()),
+                    max(p1.x(), p2.x()), max(p1.y(), p2.y()),
+                ))
             except Exception:
-                pass
+                continue
+
+        # If no sector is active at this time, keep the previous fitted area.
+        # On the first such interval, use the closest operational configuration
+        # as a geographic reference, but do not display its sector shapes.
+        if not bounds and self.map_rect.isEmpty() and reference_sectors:
+            bounds = self.reference_bounds(reference_sectors, flight_level)
+
         if bounds:
             min_x = min(value[0] for value in bounds)
             min_y = min(value[1] for value in bounds)
@@ -344,12 +432,12 @@ class SectorMapView(QGraphicsView):
                 width + 2 * padding,
                 height + 2 * padding,
             )
-            world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
-            self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
-            self.load_background_tiles(self.map_rect)
-        else:
-            self.map_rect = QRectF()
-            self.map_scene.setSceneRect(QRectF(-1, -1, 2, 2))
+        elif self.map_rect.isEmpty():
+            # The loaded data contains no sector geometry at this flight level.
+            self.map_rect = self.europe_rect()
+
+        self.load_background_tiles(self.map_rect)
+
         label_candidates = []
         for sector, geometry in sector_geometries:
             for polygon in self.polygon_geometries(geometry):
@@ -392,10 +480,10 @@ class SectorMapView(QGraphicsView):
             label.setZValue(20)
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
-        if bounds:
-            # Automatically fit the view to the sectors currently displayed.
-            # This is the same view obtained by pressing the Fit button.
-            self.fit_to_sectors()
+
+        # The default view and Fit now use the same rectangle, even if there
+        # are no polygons in the current window.
+        self.fit_to_sectors()
     def load_background_tiles(self, rect: QRectF) -> None:
         z = self.TILE_ZOOM
         max_tile = (2 ** z) - 1
@@ -458,6 +546,8 @@ class SectorMapView(QGraphicsView):
         item.setZValue(-100)
         self.tile_items[key] = item
     def ensure_selected_label(self, sector_name: str) -> None:
+        if not self.overlays_visible:
+            return
         if sector_name in self.sector_labels:
             return
         position = self.label_positions.get(sector_name)
@@ -509,25 +599,100 @@ class SectorMapView(QGraphicsView):
         self.resetTransform()
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.zoom_level = 0
-        self.load_visible_tiles()
+        self.viewport_changed()
+    def set_card_reserved_space(self, pixels: int) -> None:
+        """Reframe the map with a clear strip for the sector information card.
+
+        The QGraphicsScene (polygons + basemap tiles) stays unchanged. Only
+        the camera transform/centre changes, so clickable sector coordinates
+        remain correct and we never move individual shapes out of alignment.
+        """
+        pixels = max(0, int(pixels))
+        if pixels == self.reserved_right_px:
+            return
+        self.reserved_right_px = pixels
+        if pixels:
+            self.keep_sectors_clear_of_card()
+        else:
+            self.fit_to_sectors()
+
+    def keep_sectors_clear_of_card(self) -> None:
+        """Pan the basemap first; zoom out only when panning cannot fit all sectors.
+
+        Keeping the current scale when there is already enough room makes the
+        card feel part of the map rather than triggering unnecessary zoom jumps.
+        """
+        if self.map_rect.isEmpty() or not self.reserved_right_px:
+            return
+        viewport = self.viewport()
+        width, height = viewport.width(), viewport.height()
+        reserved = min(self.reserved_right_px, max(0, width - 100))
+        available = width - reserved
+        inset = 12
+        scale = self.transform().m11()
+        if available <= 2 * inset or height <= 2 * inset or scale <= 0:
+            self.fit_to_sectors()
+            return
+
+        top_left = self.mapFromScene(self.map_rect.topLeft())
+        bottom_right = self.mapFromScene(self.map_rect.bottomRight())
+        rect_width = bottom_right.x() - top_left.x()
+        rect_height = bottom_right.y() - top_left.y()
+        if rect_width > available - 2 * inset or rect_height > height - 2 * inset:
+            self.fit_to_sectors()
+            return
+
+        # delta is the horizontal screen distance the *content* must move
+        # left. It can be negative when the sectors should move right.
+        minimum_delta = bottom_right.x() - (available - inset)
+        maximum_delta = top_left.x() - inset
+        delta = max(minimum_delta, min(0.0, maximum_delta))
+        if abs(delta) > 0.5:
+            center = self.mapToScene(viewport.rect().center())
+            self.centerOn(QPointF(center.x() + delta / scale, center.y()))
+            self.viewport_changed()
+
     def fit_to_sectors(self) -> None:
         if self.map_rect.isNull() or self.map_rect.isEmpty():
             return
         self.resetTransform()
-        self.fitInView(self.map_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        if self.reserved_right_px:
+            # Fit ALL sector polygons in the uncovered portion of the viewport.
+            # Leave the right-hand portion to geographic tiles + the card.
+            # This is safer than trying to avoid only the selected polygon:
+            # nearby sectors stay visible and clickable too.
+            width = max(1, self.viewport().width())
+            height = max(1, self.viewport().height())
+            reserved = min(self.reserved_right_px, max(0, width - 100))
+            available = max(100, width - reserved)
+            inset = 12  # Additional separation between sector borders and card.
+            scale = min(
+                max(1, available - 2 * inset) / self.map_rect.width(),
+                max(1, height - 2 * inset) / self.map_rect.height(),
+            )
+            self.scale(scale, scale)
+            # The scene point just to the RIGHT of sector-area centre maps to
+            # viewport centre. The actual sector centre is therefore shifted
+            # left by reserved / 2 screen pixels without clipping left sectors.
+            focus = QPointF(
+                self.map_rect.center().x() + reserved / (2 * scale),
+                self.map_rect.center().y(),
+            )
+            self.centerOn(focus)
+        else:
+            self.fitInView(self.map_rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.zoom_level = 0
-        self.load_visible_tiles()
-        self.load_visible_tiles()
+        self.viewport_changed()
     def zoom_in(self) -> None:
         if self.zoom_level < 12:
             self.scale(1.18, 1.18)
             self.zoom_level += 1
-            self.load_visible_tiles()
+            self.viewport_changed()
     def zoom_out(self) -> None:
         if self.zoom_level > -4:
             self.scale(1 / 1.18, 1 / 1.18)
             self.zoom_level -= 1
-            self.load_visible_tiles()
+            self.viewport_changed()
     def wheelEvent(self, event) -> None:
         if event.angleDelta().y() > 0:
             self.zoom_in()
@@ -536,7 +701,380 @@ class SectorMapView(QGraphicsView):
         event.accept()
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self.load_visible_tiles()
+        if self.reserved_right_px and not self.map_rect.isEmpty():
+            # Retain scale when the sectors fit; otherwise use a safe Fit.
+            QTimer.singleShot(0, self.keep_sectors_clear_of_card)
+        else:
+            self.viewport_changed()
+
+class EntriesDayChart(QWidget):
+    """Continuous, window-based entries curve for one sector and selected day."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.values: list[tuple[int, int]] = []
+        self.peak_minute: int | None = None
+        self.peak_count = 0
+        self.setFixedHeight(108)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_values(self, values: list[tuple[int, int]]) -> None:
+        self.values = values
+        if values:
+            self.peak_minute, self.peak_count = max(values, key=lambda item: item[1])
+        else:
+            self.peak_minute, self.peak_count = None, 0
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.fillRect(self.rect(), QColor("#ffffff"))
+        left, right, top, bottom = 32.0, self.width() - 43.0, 8.0, self.height() - 25.0
+        if right <= left or bottom <= top:
+            painter.end()
+            return
+        max_count = max((count for _, count in self.values), default=0)
+        y_max = max(1, max_count)
+        # Horizontal grid and readable vertical scale.
+        painter.setFont(QFont("Arial", 8))
+        painter.setPen(QPen(QColor("#e5edf5"), 1))
+        for fraction in (0, 0.5, 1):
+            y = bottom - fraction * (bottom - top)
+            painter.drawLine(QPointF(left, y), QPointF(right, y))
+            painter.setPen(QColor("#526579"))
+            painter.drawText(QRectF(0, y - 8, left - 5, 16),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                             str(round(y_max * fraction)))
+            painter.setPen(QPen(QColor("#e5edf5"), 1))
+        painter.setPen(QPen(QColor("#9aabba"), 1))
+        painter.drawLine(QPointF(left, top), QPointF(left, bottom))
+        painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
+        for minute, alignment in ((0, Qt.AlignmentFlag.AlignLeft),
+                                  (720, Qt.AlignmentFlag.AlignHCenter),
+                                  (1440, Qt.AlignmentFlag.AlignRight)):
+            x = left + (right - left) * minute / 1440
+            painter.setPen(QColor("#526579"))
+            if minute == 0:
+                label_rect = QRectF(x, bottom + 4, 42, 18)
+            elif minute == 720:
+                label_rect = QRectF(x - 25, bottom + 4, 50, 18)
+            else:
+                label_rect = QRectF(x - 43, bottom + 4, 43, 18)
+            painter.drawText(label_rect, alignment | Qt.AlignmentFlag.AlignTop,
+                             f"{minute // 60:02d}:{minute % 60:02d}")
+        if self.values:
+            points = [QPointF(left + (right-left) * minute / 1440,
+                              bottom - count / y_max * (bottom-top))
+                      for minute, count in self.values]
+            path = QPainterPath(points[0])
+            for point in points[1:]:
+                path.lineTo(point)
+            area = QPainterPath(path)
+            area.lineTo(QPointF(points[-1].x(), bottom))
+            area.lineTo(QPointF(points[0].x(), bottom))
+            area.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#dbeafe"))
+            painter.drawPath(area)
+            painter.setPen(QPen(QColor("#2563eb"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            peak_x = left + (right-left) * (self.peak_minute or 0) / 1440
+            peak_y = bottom - self.peak_count / y_max * (bottom-top)
+            # Draw the peak marker last, with a blue outline and solid fill,
+            # so it remains clearly visible directly on the curve.
+            painter.setPen(QPen(QColor("#1d4ed8"), 1.2))
+            painter.setBrush(QColor("#2563eb"))
+            painter.drawEllipse(QPointF(peak_x, peak_y), 2.8, 2.8)
+        painter.end()
+
+
+class SectorInfoCard(QFrame):
+    """Non-modal sector summary overlaid inside the map viewport."""
+
+    close_requested = Signal()
+    details_requested = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("sectorCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedWidth(314)
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(30)
+        shadow.setColor(QColor(23, 40, 61, 65))
+        shadow.setOffset(0, 5)
+        self.setGraphicsEffect(shadow)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 9)
+        layout.setSpacing(0)
+
+        header = QHBoxLayout()
+        eyebrow = QLabel("SECTOR INFORMATION")
+        eyebrow.setObjectName("sectorCardEyebrow")
+        header.addWidget(eyebrow)
+        header.addStretch()
+        close_button = QPushButton("×")
+        close_button.setObjectName("sectorCardClose")
+        close_button.setFixedSize(23, 23)
+        close_button.setToolTip("Close sector information")
+        close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_button.clicked.connect(self.close_requested.emit)
+        header.addWidget(close_button)
+        layout.addLayout(header)
+
+        layout.addSpacing(4)
+        title_row = QHBoxLayout()
+        self.name_label = QLabel("-")
+        self.name_label.setObjectName("sectorCardName")
+        title_row.addWidget(self.name_label)
+        title_row.addStretch(1)
+        self.level_label = QLabel("FL350")
+        self.level_label.setObjectName("sectorCardLevel")
+        title_row.addWidget(self.level_label)
+        layout.addLayout(title_row)
+        layout.addSpacing(7)
+        layout.addWidget(self._rule())
+        layout.addSpacing(7)
+
+        metrics = QHBoxLayout()
+        metrics.setSpacing(7)
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        entries_caption = QLabel("Entries")
+        entries_caption.setObjectName("sectorCardCaption")
+        left.addWidget(entries_caption)
+        self.entries_value = QLabel("-")
+        self.entries_value.setObjectName("sectorCardMetric")
+        left.addWidget(self.entries_value)
+        metrics.addLayout(left, 1)
+
+        right = QVBoxLayout()
+        right.setSpacing(2)
+        self.capacity_caption = QLabel("Capacity · 60 min")
+        self.capacity_caption.setObjectName("sectorCardCaption")
+        right.addWidget(self.capacity_caption)
+        self.capacity_value = QLabel("-")
+        self.capacity_value.setObjectName("sectorCardMetric")
+        right.addWidget(self.capacity_value)
+        metrics.addLayout(right, 1)
+        layout.addLayout(metrics)
+        layout.addSpacing(7)
+
+        utilization_row = QHBoxLayout()
+        title = QLabel("Capacity used")
+        title.setObjectName("sectorCardUtilTitle")
+        utilization_row.addWidget(title)
+        utilization_row.addStretch()
+        self.utilization_value = QLabel("-")
+        self.utilization_value.setObjectName("sectorCardUtilValue")
+        utilization_row.addWidget(self.utilization_value)
+        layout.addLayout(utilization_row)
+        layout.addSpacing(4)
+
+        self.utilization_bar = QProgressBar()
+        self.utilization_bar.setRange(0, 100)
+        self.utilization_bar.setValue(0)
+        self.utilization_bar.setTextVisible(False)
+        self.utilization_bar.setFixedHeight(8)
+        self._set_bar_color("#2563eb")
+        layout.addWidget(self.utilization_bar)
+        layout.addSpacing(7)
+        layout.addWidget(self._rule())
+        layout.addSpacing(4)
+
+        chart_title = QLabel("Entries over the day")
+        chart_title.setObjectName("sectorCardChartTitle")
+        layout.addWidget(chart_title)
+        layout.addSpacing(1)
+        self.entries_chart = EntriesDayChart(self)
+        layout.addWidget(self.entries_chart)
+        layout.addSpacing(11)
+        self.peak_label = QLabel("Peak: - entries at --:--")
+        self.peak_label.setObjectName("sectorCardPeak")
+        self.peak_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.peak_label)
+        layout.addSpacing(4)
+        details_button = QPushButton("View entry details   →")
+        details_button.setObjectName("sectorCardDetails")
+        details_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        details_button.clicked.connect(self.details_requested.emit)
+        layout.addWidget(details_button)
+        self.hide()
+
+    @staticmethod
+    def _rule() -> QFrame:
+        rule = QFrame()
+        rule.setObjectName("sectorCardRule")
+        rule.setFixedHeight(1)
+        return rule
+
+    def _set_bar_color(self, color: str) -> None:
+        # QProgressBar has native macOS styling unless explicitly overridden.
+        self.utilization_bar.setStyleSheet(
+            "QProgressBar { background: #e9edf2; border: none; border-radius: 4px; }"
+            f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}"
+        )
+
+    def set_sector_data(
+        self,
+        name: str,
+        flight_level: int,
+        window_minutes: int,
+        entries: int | None,
+        capacity: float | None,
+        day_values: list[tuple[int, int]] | None = None,
+    ) -> None:
+        self.name_label.setText(name)
+        self.level_label.setText(f"FL{flight_level}")
+        self.capacity_caption.setText(f"Capacity · {window_minutes} min")
+        self.entries_value.setText("-" if entries is None else str(entries))
+        self.capacity_value.setText(format_capacity(capacity))
+        self.entries_chart.set_values(day_values or [])
+        if day_values:
+            peak_minute, peak_count = max(day_values, key=lambda item: item[1])
+            self.peak_label.setText(
+                f"Peak: {peak_count} entries at {peak_minute // 60:02d}:{peak_minute % 60:02d}"
+            )
+        else:
+            self.peak_label.setText("Peak: - entries at --:--")
+
+        if entries is None or capacity is None or capacity <= 0:
+            self.utilization_value.setText("-")
+            self.utilization_bar.setValue(0)
+            self._set_bar_color("#b7c4d4")
+        else:
+            percentage = 100.0 * entries / capacity
+            self.utilization_value.setText(f"{percentage:.1f}%")
+            self.utilization_bar.setValue(max(0, min(100, round(percentage))))
+            if percentage > 100:
+                color = "#dc2626"
+            elif percentage >= 80:
+                color = "#f59e0b"
+            else:
+                color = "#2563eb"
+            self._set_bar_color(color)
+        self.adjustSize()
+
+
+class SectorFootprintPreview(QFrame):
+    """Draw the true operational-sector shape, at the Overview flight level.
+
+    Uses the same joined volume geometry and Mercator projection as the map.
+    A self-contained painter avoids creating a second network-backed map view.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("entrySectorPreview")
+        self.setFixedSize(310, 150)
+        self._sector_name = ""
+        self._flight_level = 350
+        self._status = "normal"
+        self._shape = QPainterPath()
+        self._shape.setFillRule(Qt.FillRule.OddEvenFill)
+
+    def set_sector_geometry(
+        self, name: str | None, geometry, map_view: SectorMapView,
+        flight_level: int, status: str | None,
+    ) -> None:
+        self._sector_name = name or ""
+        self._flight_level = flight_level
+        self._status = status or "normal"
+        shape = QPainterPath()
+        shape.setFillRule(Qt.FillRule.OddEvenFill)
+        if geometry is not None and not getattr(geometry, "is_empty", True):
+            for polygon in map_view.polygon_geometries(geometry):
+                # Exterior and interior rings follow the same coordinate
+                # conversion as SectorMapView: longitude/latitude in arcmin.
+                for ring in (polygon.exterior, *polygon.interiors):
+                    points = QPolygonF([
+                        map_view.world_point(lon, lat)
+                        for lon, lat in ring.coords
+                    ])
+                    if len(points) >= 3:
+                        shape.addPolygon(points)
+                        shape.closeSubpath()
+        self._shape = shape
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setPen(QPen(QColor("#dbe4ef"), 1))
+        painter.setBrush(QBrush(QColor("#f5f9fd")))
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 9, 9)
+
+        # Match the table text size (QWidget stylesheet: 13 px).
+        preview_font = QFont(self.font())
+        preview_font.setPixelSize(13)
+
+        state_colour = {
+            "overloaded": "#dc2626",
+            "warning": "#f59e0b",
+        }.get(self._status, "#2563eb")
+        state_text = {
+            "overloaded": ">100%",
+            "warning": "80–100%",
+        }.get(self._status, "<80%")
+        painter.setBrush(QColor(state_colour))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(self.width() - 101, 12, 9, 9)
+        painter.setPen(QColor("#51657b"))
+        painter.setFont(preview_font)
+        painter.drawText(QRectF(self.width() - 87, 5, 77, 25),
+                         Qt.AlignmentFlag.AlignVCenter, state_text)
+
+        if self._shape.isEmpty():
+            painter.setPen(QColor("#8594a5"))
+            painter.drawText(self.rect().adjusted(10, 28, -10, -20),
+                             Qt.AlignmentFlag.AlignCenter, "No sector geometry")
+            painter.end()
+            return
+
+        # Fit the exact polygon(s) without changing their proportions. The
+        # scene-space projection also matches the one used in Overview.
+        bounds = self._shape.boundingRect()
+        # Reclaim the space formerly reserved for the preview title.
+        drawing_area = QRectF(13, 28, self.width() - 26, self.height() - 58)
+        width = max(bounds.width(), 1e-9)
+        height = max(bounds.height(), 1e-9)
+        scale = min(drawing_area.width() / width, drawing_area.height() / height) * 0.91
+        centre = drawing_area.center()
+        painter.save()
+        painter.translate(centre.x(), centre.y())
+        painter.scale(scale, scale)
+        painter.translate(-bounds.center().x(), -bounds.center().y())
+        fill = QColor({
+            "overloaded": "#dc2626",
+            "warning": "#f59e0b",
+        }.get(self._status, "#6fa9d2"))
+        fill.setAlpha(195 if self._status != "normal" else 235)
+        painter.setBrush(fill)
+        outline = QColor({
+            "overloaded": "#b91c1c",
+            "warning": "#ea8a00",
+        }.get(self._status, "#2563eb"))
+        stroke = QPen(outline, 1.8)
+        stroke.setCosmetic(True)
+        painter.setPen(stroke)
+        painter.drawPath(self._shape)
+        painter.restore()
+        painter.setPen(QColor("#50667d"))
+        footer_font = QFont(preview_font)
+        footer_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(footer_font)
+        painter.drawText(QRectF(10, self.height() - 27, self.width() - 20, 22),
+                         Qt.AlignmentFlag.AlignCenter,
+                         f"{self._sector_name}  ·  FL{self._flight_level}")
+        painter.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -550,8 +1088,17 @@ class MainWindow(QMainWindow):
         self.entry_delay_timer.setSingleShot(True)
         self.entry_delay_timer.setInterval(350)
         self.entry_delay_timer.timeout.connect(self.start_entry_calculation)
+        self.playback_timer = QTimer(self)
+        self.playback_timer.setInterval(800)
+        self.playback_timer.timeout.connect(self.advance_playback)
         self.trajectory_bounds: tuple[datetime, datetime] | None = None
         self.current_sector_name: str | None = None
+        self._card_focus_scene_pos: QPointF | None = None
+        self._card_reposition_timer = QTimer(self)
+        self._card_reposition_timer.setSingleShot(True)
+        self._card_reposition_timer.setInterval(45)
+        self._card_reposition_timer.timeout.connect(self.position_sector_card)
+        self._refreshing_sectors = False
         self.capacities = []
         self.capacity_by_sector: dict[str, int] = {}
         self.file_paths: dict[str, Path] = {}
@@ -616,15 +1163,58 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return nav
     def show_files_page(self) -> None:
+        self.stop_playback()
+        if hasattr(self, "sector_card") and not self.sector_card.isHidden():
+            self.close_sector_card()
         self.pages.setCurrentWidget(self.files_page)
         self.files_button.setChecked(True)
     def show_overview_page(self) -> None:
         self.pages.setCurrentWidget(self.overview_page)
         self.overview_button.setChecked(True)
+        # Avoid the default blue text selection on the day in QDateEdit.
+        # Defer focus until the stacked Overview page becomes visible.
+        QTimer.singleShot(
+            0, lambda: self.sector_map.setFocus(Qt.FocusReason.OtherFocusReason)
+        )
 
     def show_entries_page(self) -> None:
+        self.stop_playback()
+        if hasattr(self, "sector_card") and not self.sector_card.isHidden():
+            self.close_sector_card()
         self.pages.setCurrentWidget(self.entries_page)
         self.entries_button.setChecked(True)
+        self.ensure_entries_sector_selected()
+
+    def ensure_entries_sector_selected(self) -> None:
+        """Avoid an empty Entry details view when active sectors are available."""
+        if self.entry_sector_input.count() == 0:
+            return
+        names = [self.entry_sector_input.itemText(i)
+                 for i in range(self.entry_sector_input.count())]
+        if self.current_sector_name in names:
+            # Preserve the sector chosen from Overview or its floating card.
+            if self.entry_sector_input.currentText() != self.current_sector_name:
+                self.entry_sector_input.setCurrentText(self.current_sector_name)
+            return
+        # Select the first available sector. The existing signal/slot takes
+        # care of selecting its table row and filling the entry table.
+        self.entry_sector_input.setCurrentIndex(0)
+        self.select_sector_from_entries(self.entry_sector_input.currentText())
+
+    def update_entry_sector_preview(self, sector_name: str | None) -> None:
+        """Render the same operational geometry and status as the Overview map."""
+        geometry = None
+        if sector_name and self.airspace is not None:
+            sector = self.airspace.operational_sector(sector_name)
+            if sector is not None:
+                geometry = self.sector_map.geometry_at_level(
+                    sector, self.flight_level_input.value()
+                )
+        self.entry_sector_preview.set_sector_geometry(
+            sector_name, geometry, self.sector_map,
+            self.flight_level_input.value(),
+            self.sector_map.sector_statuses.get(sector_name) if sector_name else None,
+        )
 
     def create_files_page(self) -> QWidget:
         page = QWidget()
@@ -915,39 +1505,37 @@ class MainWindow(QMainWindow):
         self.sector_table.horizontalHeaderItem(1).setToolTip(
             "Entries within the selected time window, at all flight levels."
         )
-        self.sector_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.sector_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.sector_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.sector_table.horizontalHeaderItem(2).setToolTip(
+            "Capacity for the selected Window, calculated from the hourly CSV capacity."
+        )
+        # Three equal-width columns, regardless of their current contents.
+        self.sector_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.sector_table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.sector_table.verticalHeader().setVisible(False)
         self.sector_table.setAlternatingRowColors(False)
         self.sector_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sector_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.sector_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.sector_table.itemSelectionChanged.connect(self.update_selected_sector)
+        self.sector_table.cellClicked.connect(self.show_sector_card_from_table)
+        # The summary is an overlay on the map; the table uses the full height.
         left_layout.addWidget(self.sector_table, 1)
-
-        self.selected_sector = QLabel("Select a sector")
-        self.selected_sector.setObjectName("selectedSector")
-        left_layout.addWidget(self.selected_sector)
-        self.sector_info = QLabel("Entries: -\nCapacity: -\nCapacity used: -")
-        self.sector_info.setObjectName("sectorInfo")
-        left_layout.addWidget(self.sector_info)
-        details_button = QPushButton("View entry details  →")
-        details_button.clicked.connect(self.show_entries_page)
-        left_layout.addWidget(details_button)
         content.addWidget(left_panel)
 
         map_panel = QFrame()
         map_panel.setObjectName("mapPanel")
         map_layout = QVBoxLayout(map_panel)
+        map_2d = SectorMapView()
+        map_2d.setObjectName("sectorMapView")
+        # 2D | 3D toggle: the switcher forwards every map call to both views.
+        self.sector_map = SectorMapSwitcher(map_2d)
+        self.sector_map.sector_clicked.connect(self.show_sector_card_from_map)
         map_header = QHBoxLayout()
         map_title = QLabel("Sector map")
         map_title.setObjectName("sectionTitle")
         self.map_level_label = QLabel("FL350")
         self.map_level_label.setObjectName("mapLevelTag")
-        active_legend = QLabel("● Active sector")
-        active_legend.setObjectName("activeLegend")
-        selected_legend = QLabel("● Selected")
+        selected_legend = QLabel("● <80% capacity")
         selected_legend.setObjectName("selectedLegend")
         warning_legend = QLabel("● 80–100% capacity")
         warning_legend.setObjectName("warningLegend")
@@ -959,9 +1547,9 @@ class MainWindow(QMainWindow):
         map_header.addWidget(map_title)
         map_header.addSpacing(12)
         map_header.addWidget(self.map_level_label)
+        map_header.addSpacing(12)
+        map_header.addWidget(self.sector_map.mode_switch)
         map_header.addStretch()
-        map_header.addWidget(active_legend)
-        map_header.addSpacing(8)
         map_header.addWidget(selected_legend)
         map_header.addSpacing(8)
         map_header.addWidget(warning_legend)
@@ -978,9 +1566,12 @@ class MainWindow(QMainWindow):
         map_header.addWidget(zoom_in_button)
         map_header.addWidget(fit_button)
         map_layout.addLayout(map_header)
-        self.sector_map = SectorMapView()
-        self.sector_map.setObjectName("sectorMapView")
-        self.sector_map.sector_clicked.connect(self.select_sector_from_map)
+        self.sector_map.view_changed.connect(self.schedule_sector_card_position)
+        # The card lives on the switcher, so it floats over both the 2D and the 3D view.
+        self.sector_card = SectorInfoCard(self.sector_map.viewport())
+        self.sector_card.close_requested.connect(self.close_sector_card)
+        self.sector_card.details_requested.connect(self.open_card_entry_details)
+        self.sector_map.viewport().installEventFilter(self)
         zoom_out_button.clicked.connect(self.sector_map.zoom_out)
         zoom_in_button.clicked.connect(self.sector_map.zoom_in)
         fit_button.clicked.connect(self.sector_map.fit_to_sectors)
@@ -997,16 +1588,23 @@ class MainWindow(QMainWindow):
         timeline_layout.setContentsMargins(16, 10, 16, 10)
         previous_button = QPushButton("◀")
         next_button = QPushButton("▶")
+        self.play_button = QPushButton("▶ Play")
+        self.play_button.setObjectName("playButton")
+        self.play_button.setToolTip("Play or pause the time simulation (one Step every 0.8 s).")
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self.toggle_playback)
         self.time_label = QLabel("10:00")
         self.time_label.setObjectName("timeLabel")
         self.time_slider = QSlider(Qt.Horizontal)
         self.time_slider.setRange(0, 24 * 60 - 1)
         self.time_slider.setValue(10 * 60)
         self.time_slider.valueChanged.connect(self.update_time)
+        self.time_slider.sliderPressed.connect(self.stop_playback)
         self.update_timeline_step(self.step_input.value())
         previous_button.clicked.connect(lambda: self.change_time(-1))
         next_button.clicked.connect(lambda: self.change_time(1))
         timeline_layout.addWidget(previous_button)
+        timeline_layout.addWidget(self.play_button)
         timeline_layout.addWidget(next_button)
         timeline_layout.addSpacing(12)
         timeline_layout.addWidget(self.time_label)
@@ -1025,15 +1623,51 @@ class MainWindow(QMainWindow):
         entry_layout.setContentsMargins(18, 16, 18, 18)
         entry_layout.setSpacing(12)
 
-        header = QHBoxLayout()
+        # Compact summary on the left, true sector footprint in the unused
+        # header area, and export controls on the far right. This keeps the
+        # entry table at essentially the same height as before.
+        entry_header = QHBoxLayout()
+        entry_header.setSpacing(18)
+        header_left = QVBoxLayout()
+        header_left.setSpacing(11)
+        title_row = QHBoxLayout()
         title = QLabel("Entry details")
         title.setObjectName("sectionTitle")
-        header.addWidget(title)
-        header.addSpacing(14)
+        title_row.addWidget(title)
+        title_row.addSpacing(14)
         self.entries_status = QLabel("Load data to calculate entries")
         self.entries_status.setObjectName("hint")
-        header.addWidget(self.entries_status)
-        header.addStretch()
+        title_row.addWidget(self.entries_status)
+        title_row.addStretch()
+        header_left.addLayout(title_row)
+
+        filters = QHBoxLayout()
+        filters.addWidget(QLabel("Sector"))
+        self.entry_sector_input = QComboBox()
+        self.entry_sector_input.setView(QListView())
+        self.entry_sector_input.setMinimumWidth(210)
+        self.entry_sector_input.setMaxVisibleItems(15)
+        self.entry_sector_input.setToolTip(
+            "Active sectors for the date, time, centre and FL selected in Overview."
+        )
+        self.entry_sector_input.currentTextChanged.connect(self.select_sector_from_entries)
+        filters.addWidget(self.entry_sector_input)
+        filters.addStretch()
+        header_left.addLayout(filters)
+
+        self.entry_window_label = QLabel("Select a sector to see its entries")
+        self.entry_window_label.setObjectName("hint")
+        header_left.addWidget(self.entry_window_label)
+        header_left.addStretch()
+        entry_header.addLayout(header_left, 1)
+
+        self.entry_sector_preview = SectorFootprintPreview()
+        self.entry_sector_preview.setToolTip(
+            "Real sector outline at the selected flight level. "
+            "Its colour follows capacity usage for the selected Window."
+        )
+        entry_header.addWidget(self.entry_sector_preview, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.export_entries_button = QPushButton("Export all CSV")
         self.export_entries_button.setEnabled(False)
         self.export_entries_button.setToolTip(
@@ -1053,32 +1687,18 @@ class MainWindow(QMainWindow):
         export_buttons.setSpacing(6)
         export_buttons.addWidget(self.export_entries_button)
         export_buttons.addWidget(self.export_window_button)
-        header.addLayout(export_buttons)
-        entry_layout.addLayout(header)
+        export_buttons.addStretch()
+        entry_header.addLayout(export_buttons)
+        entry_layout.addLayout(entry_header)
 
-        filters = QHBoxLayout()
-        filters.addWidget(QLabel("Sector"))
-        self.entry_sector_input = QComboBox()
-        self.entry_sector_input.setView(QListView())
-        self.entry_sector_input.setMinimumWidth(210)
-        self.entry_sector_input.setMaxVisibleItems(15)
-        self.entry_sector_input.setToolTip(
-            "Active sectors for the date, time, centre and FL selected in Overview."
-        )
-        self.entry_sector_input.currentTextChanged.connect(self.select_sector_from_entries)
-        filters.addWidget(self.entry_sector_input)
-        filters.addStretch()
-        entry_layout.addLayout(filters)
-
-        self.entry_window_label = QLabel("Select a sector to see its entries")
-        self.entry_window_label.setObjectName("hint")
-        entry_layout.addWidget(self.entry_window_label)
         self.entry_table = QTableWidget()
         self.entry_table.setColumnCount(4)
+        self.entry_table.setItemDelegate(EntryDetailsSelectionDelegate(self.entry_table))
         self.entry_table.setHorizontalHeaderLabels(
             ["Trajectory", "Entry", "Exit", "Duration (s)"]
         )
         self.entry_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.entry_table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.entry_table.verticalHeader().setVisible(False)
         self.entry_table.setAlternatingRowColors(True)
         self.entry_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -1090,6 +1710,9 @@ class MainWindow(QMainWindow):
     def load_data(self) -> None:
         if self.entry_thread is not None:
             return
+        self.close_sector_card()
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self._data_ready = False
         self.entry_delay_timer.stop()
         required = [key for key, (_, _, is_required) in FILE_TYPES.items() if is_required]
@@ -1143,6 +1766,7 @@ class MainWindow(QMainWindow):
             )
             self.update_load_progress(78, "Loading trajectories...")
             self.trajectories = parse_so6(self.file_paths["SO6"])
+            self.sector_map.set_trajectories(self.trajectories)
             self.update_load_progress(90, "Loading sector capacities...")
             self.capacities, invalid_capacities = read_capacities_from_csv(
                 str(self.file_paths["CAPACITY"])
@@ -1150,6 +1774,8 @@ class MainWindow(QMainWindow):
             self.update_load_progress(97, "Preparing overview...")
             self.update_overview(opening_scheme_file, invalid_capacities)
             self.show_overview_page()
+            # Fit when Overview has a real viewport, not while it is hidden.
+            QTimer.singleShot(0, self.sector_map.fit_to_sectors)
             self._data_ready = True
             self.start_entry_calculation()
         except Exception as error:
@@ -1183,8 +1809,8 @@ class MainWindow(QMainWindow):
             f"Opening scheme dates (COS): {first_day:%d/%m/%Y} – {last_day:%d/%m/%Y}"
         )
 
-        # On loading a new SO6, show a date that actually has traffic when
-        # possible. Once loaded, the user's calendar selection always wins.
+        # A date with real SO6 traffic is kept as the initial date. The day
+        # field itself is not focused/selected automatically on page entry.
         segment_days = Counter()
         first_segment = None
         last_segment = None
@@ -1243,6 +1869,8 @@ class MainWindow(QMainWindow):
     def entry_parameters_changed(self, *args) -> None:
         if not self._data_ready:
             return
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self.entries = []
         self.entry_index = None
         self.export_entries_button.setEnabled(False)
@@ -1302,6 +1930,7 @@ class MainWindow(QMainWindow):
     def entries_calculated(self, entries: list) -> None:
         self.entries = entries
         self.entry_index = EntryWindowIndex(entries)
+        self.play_button.setEnabled(True)
         self.entry_progress.setValue(100)
         QTimer.singleShot(700, self.hide_completed_entry_progress)
         self.export_entries_button.setEnabled(bool(entries))
@@ -1325,6 +1954,8 @@ class MainWindow(QMainWindow):
             self.entry_progress.hide()
 
     def entries_failed(self, message: str) -> None:
+        self.stop_playback()
+        self.play_button.setEnabled(False)
         self.entry_progress.hide()
         self.load_progress.setRange(0, 100)
         self.load_progress_label.setText("Entry calculation failed")
@@ -1376,6 +2007,13 @@ class MainWindow(QMainWindow):
         start = self.selected_datetime()
         return start, start + timedelta(minutes=self.window_input.value())
 
+    def window_capacity(self, sector_name: str) -> float | None:
+        """Scale the CSV hourly capacity to the selected Window (in minutes)."""
+        hourly_capacity = self.capacity_by_sector.get(sector_name)
+        if hourly_capacity is None:
+            return None
+        return scaled_capacity(hourly_capacity, self.window_input.value())
+
     def refresh_entry_counts(self, *args) -> None:
         if not hasattr(self, "sector_table"):
             return
@@ -1395,8 +2033,28 @@ class MainWindow(QMainWindow):
                 else:
                     count = self.entry_index.count(item.text(), start, end)
             self.sector_table.setItem(
-                row, 1, QTableWidgetItem("-" if count is None else str(count))
+                row, 1, centered_table_item("-" if count is None else str(count))
             )
+            # Update the displayed capacity whenever Window changes, even if
+            # there are no entries yet. Demand and map colours already use
+            # the same scaled capacity in EntryWindowIndex.demand_for_window.
+            capacity = self.window_capacity(item.text())
+            self.sector_table.setItem(
+                row, 2, centered_table_item(format_capacity(capacity))
+            )
+        # If the chosen window has no entries in any visible sector, show only
+        # the geographic basemap, preserving the fitted sector-area bounds.
+        # While calculations are pending, keep any active sectors visible.
+        has_entries = self.entry_index is None
+        if self.entry_index is not None:
+            has_entries = any(
+                self.entry_index.count(
+                    self.sector_table.item(row, 0).text(), start, end
+                ) > 0
+                for row in range(self.sector_table.rowCount())
+                if self.sector_table.item(row, 0) is not None
+            )
+        self.sector_map.set_sector_overlays_visible(has_entries)
         self.update_sector_status_colors()
         self.update_selected_sector()
 
@@ -1446,9 +2104,7 @@ class MainWindow(QMainWindow):
                 item = self.sector_table.item(row, column)
                 if item is None:
                     continue
-                item.setBackground(
-                    QBrush(QColor("#e8eef8" if selected else "#ffffff"))
-                )
+                item.setBackground(QBrush(QColor("#ffffff")))
                 # Apply the sector status colour to every cell in the row.
                 # Selected rows are bold, while retaining their status colour.
                 item.setForeground(QBrush(QColor(text_color)))
@@ -1461,16 +2117,19 @@ class MainWindow(QMainWindow):
     def update_selected_sector(self) -> None:
         selected = self.sector_table.selectedItems()
         if not selected:
+            if self._refreshing_sectors:
+                return
+            self.close_sector_card()
             self.current_sector_name = None
             self.sector_map.highlight_sector(None)
-            self.selected_sector.setText("No sector selected")
-            self.sector_info.setText("Entries: -\nCapacity: -\nCapacity used: -")
             self.entry_table.setRowCount(0)
             self.entry_window_label.setText("Select a sector to view its entries")
             self.entry_sector_input.blockSignals(True)
             self.entry_sector_input.setCurrentIndex(-1)
             self.entry_sector_input.blockSignals(False)
+            self.sector_map.show_entries(None, [], *self.window_bounds())
             self.update_sector_status_colors()
+            self.update_entry_sector_preview(None)
             return
 
         row = selected[0].row()
@@ -1479,29 +2138,15 @@ class MainWindow(QMainWindow):
         self.entry_sector_input.blockSignals(True)
         self.entry_sector_input.setCurrentText(sector)
         self.entry_sector_input.blockSignals(False)
-        capacity = self.capacity_by_sector.get(sector)
         start, end = self.window_bounds()
         sector_entries = (
             self.entry_index.for_sector(sector, start, end)
             if self.entry_index is not None else []
         )
-        count_text = str(len(sector_entries)) if self.entry_index is not None else "-"
-        capacity_text = str(capacity) if capacity is not None else "-"
-        used_text = "-"
-        if capacity is not None and capacity > 0 and self.entry_index is not None:
-            demand = self.entry_index.demand_for_window(
-                sector, start, end, capacity
-            )
-            used_text = f"{demand.demand / demand.capacity * 100:.1f}%"
-
-        self.selected_sector.setText(sector)
-        self.sector_info.setText(
-            f"Map level: FL{self.flight_level_input.value()}\n"
-            f"Entries: {count_text}\nCapacity: {capacity_text} /h\n"
-            f"Capacity used: {used_text}"
-        )
         self.sector_map.highlight_sector(sector)
+        self.sector_map.show_entries(sector, sector_entries, start, end)
         self.update_sector_status_colors()
+        self.update_entry_sector_preview(sector)
         if self.entry_index is None:
             window_description = "Calculating entries for the selected parameters..."
         else:
@@ -1523,11 +2168,117 @@ class MainWindow(QMainWindow):
                 f"{entry.duration_seconds:.0f}",
             )
             for col, value in enumerate(values):
-                cell = QTableWidgetItem(value)
+                cell = centered_table_item(value)
                 if col in (1, 2):
                     moment = entry.entry_time if col == 1 else entry.exit_time
                     cell.setToolTip(moment.strftime("%Y-%m-%d %H:%M:%S"))
                 self.entry_table.setItem(row, col, cell)
+        if not self.sector_card.isHidden():
+            self.update_sector_card()
+
+    def eventFilter(self, watched, event) -> bool:
+        if (
+            hasattr(self, "sector_map")
+            and watched is self.sector_map.viewport()
+            and event.type() == QEvent.Type.Resize
+        ):
+            self.schedule_sector_card_position()
+        return super().eventFilter(watched, event)
+
+    def schedule_sector_card_position(self) -> None:
+        """Coalesce multiple map scroll/zoom/resize events into one reposition."""
+        if hasattr(self, "sector_card") and not self.sector_card.isHidden():
+            self._card_reposition_timer.start()
+
+    def position_sector_card(self) -> None:
+        """Dock the card over the basemap in the reserved, sector-free area.
+
+        The whole map is translated/scaled when the card opens. Moving this
+        card instead would again make it hard to select adjacent polygons.
+        """
+        if self.sector_card.isHidden():
+            return
+        viewport = self.sector_map.viewport()
+        margin = 14
+        x = max(0, viewport.width() - self.sector_card.width() - margin)
+        y = max(0, viewport.height() - self.sector_card.height() - margin)
+        # Keep the compact card fully inside the map viewport.
+        max_height = max(180, viewport.height() - 2 * margin)
+        if self.sector_card.height() > max_height:
+            self.sector_card.setMaximumHeight(max_height)
+            self.sector_card.adjustSize()
+        x = max(0, min(x, viewport.width() - self.sector_card.width()))
+        y = max(0, min(y, viewport.height() - self.sector_card.height()))
+        self.sector_card.move(x, y)
+        self.sector_card.raise_()
+
+    def close_sector_card(self) -> None:
+        """Restore the normal Fit after dismissing the sector summary."""
+        self.sector_card.hide()
+        self._card_focus_scene_pos = None
+        self.sector_map.set_card_reserved_space(0)
+
+    def update_sector_card(self) -> None:
+        """Refresh the same card as Window, time or selection changes."""
+        name = self.current_sector_name
+        if not name:
+            self.close_sector_card()
+            return
+        start, end = self.window_bounds()
+        count = (
+            self.entry_index.count(name, start, end)
+            if self.entry_index is not None else None
+        )
+        day_values = []
+        if self.entry_index is not None:
+            selected_date = self.date_input.date()
+            day_start = datetime(selected_date.year(), selected_date.month(), selected_date.day())
+            step = self.step_input.value()
+            window_minutes = self.window_input.value()
+            # Each plotted point uses exactly the same rolling [time, time + Window)
+            # definition as the Entries metric; Step only controls sampling resolution.
+            for minute in range(0, 1440, step):
+                point_start = day_start + timedelta(minutes=minute)
+                point_end = point_start + timedelta(minutes=window_minutes)
+                day_values.append((minute, self.entry_index.count(name, point_start, point_end)))
+            day_values.append((1440, 0))
+        self.sector_card.set_sector_data(
+            name=name,
+            flight_level=self.flight_level_input.value(),
+            window_minutes=self.window_input.value(),
+            entries=count,
+            capacity=self.window_capacity(name),
+            day_values=day_values,
+        )
+        self.position_sector_card()
+
+    def show_sector_card_from_table(self, row: int, _column: int) -> None:
+        item = self.sector_table.item(row, 0)
+        if item is not None:
+            self._card_focus_scene_pos = None
+            self.show_sector_card(item.text())
+
+    def show_sector_card_from_map(self, sector_name: str) -> None:
+        self._card_focus_scene_pos = self.sector_map.last_click_scene_pos
+        self.select_sector_from_map(sector_name)
+        if self.current_sector_name == sector_name:
+            self.show_sector_card(sector_name)
+
+    def show_sector_card(self, sector_name: str) -> None:
+        if self.current_sector_name != sector_name:
+            self.select_sector_from_map(sector_name)
+        if self.current_sector_name != sector_name:
+            return
+        self.update_sector_card()
+        self.sector_card.show()
+        self.position_sector_card()
+        # Refit every sector into the space left of the card. Tiles move with
+        # the polygons, while the uncovered space on the right stays a map.
+        self.sector_map.set_card_reserved_space(self.sector_card.width() + 36)
+
+    def open_card_entry_details(self) -> None:
+        self.close_sector_card()
+        self.show_entries_page()
 
     def select_sector_from_entries(self, sector_name: str) -> None:
         if sector_name:
@@ -1552,9 +2303,47 @@ class MainWindow(QMainWindow):
             minutes // 60,
             minutes % 60,
         )
+    def map_reference_sectors(self, moment: datetime, acc_name: str | None, flight_level: int):
+        """Use sectors from the nearest opening period for an initially empty map."""
+        if self.airspace is None:
+            return []
+        periods = [
+            period for period in self.airspace.opening_periods
+            if acc_name is None or period.acc_name == acc_name
+        ]
+        periods.sort(key=lambda period: (
+            0 if period.contains(moment) else min(
+                abs((period.start - moment).total_seconds()),
+                abs((period.end - moment).total_seconds()),
+            )
+        ))
+        for period in periods:
+            configuration = self.airspace.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+            if configuration is None:
+                continue
+            reference = []
+            for name in configuration.sector_names:
+                sector = self.airspace.operational_sector(name)
+                if sector is not None and any(
+                    volume.contains_level(flight_level)
+                    for volume in sector.volumes
+                ):
+                    reference.append(sector)
+            if reference:
+                return reference
+        return []
+
     def refresh_active_sectors(self, *args) -> None:
         if self.airspace is None:
             return
+        # Keep an open card attached to its sector while the timeline changes.
+        pinned_sector = (
+            self.current_sector_name
+            if not self.sector_card.isHidden() else None
+        )
+        self._refreshing_sectors = True
         moment = self.selected_datetime()
         selected_centre = self.centre_input.currentText()
         acc_name = None if selected_centre == "All centres" else selected_centre
@@ -1573,13 +2362,13 @@ class MainWindow(QMainWindow):
         self.sector_table.clearSelection()
         self.sector_table.setRowCount(len(visible_sectors))
         for row, sector in enumerate(visible_sectors):
-            capacity = self.capacity_by_sector.get(sector.name)
-            self.sector_table.setItem(row, 0, QTableWidgetItem(sector.name))
-            self.sector_table.setItem(row, 1, QTableWidgetItem("-"))
+            capacity = self.window_capacity(sector.name)
+            self.sector_table.setItem(row, 0, centered_table_item(sector.name))
+            self.sector_table.setItem(row, 1, centered_table_item("-"))
             self.sector_table.setItem(
                 row,
                 2,
-                QTableWidgetItem("-" if capacity is None else str(capacity)),
+                centered_table_item(format_capacity(capacity)),
             )
         self.sector_table.blockSignals(False)
         self.entry_sector_input.blockSignals(True)
@@ -1588,12 +2377,28 @@ class MainWindow(QMainWindow):
         self.entry_sector_input.setCurrentIndex(-1)
         self.entry_sector_input.blockSignals(False)
         self.filter_sector_table(self.sector_search.text())
-        self.sector_map.set_sectors(visible_sectors, flight_level)
+        reference_sectors = None
+        if not visible_sectors and self.sector_map.map_rect.isEmpty():
+            reference_sectors = self.map_reference_sectors(moment, acc_name, flight_level)
+        self.sector_map.set_sectors(
+            visible_sectors, flight_level, reference_sectors,
+            context_sectors=active_sectors,
+        )
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
-        self.sector_table.clearSelection()
-        self.current_sector_name = None
-        self.update_selected_sector()
+        self._refreshing_sectors = False
+        # The old click position is not meaningful after changing the active
+        # sector configuration or flight level; use the new sector label.
+        self._card_focus_scene_pos = None
+        if pinned_sector and any(sector.name == pinned_sector for sector in visible_sectors):
+            self.select_sector_from_map(pinned_sector)
+        else:
+            self.sector_table.clearSelection()
+            self.current_sector_name = None
+            self.close_sector_card()
+            self.update_selected_sector()
+        if self.pages.currentWidget() is self.entries_page:
+            self.ensure_entries_sector_selected()
         if acc_name is None:
             active_centres = {
                 period.acc_name
@@ -1628,6 +2433,36 @@ class MainWindow(QMainWindow):
             self.time_slider.setValue(snapped)
         else:
             self.update_time(current)
+    def toggle_playback(self) -> None:
+        """Play or pause the selected day's timeline using the current Step."""
+        if self.playback_timer.isActive():
+            self.stop_playback()
+            return
+        if not self._data_ready or self.entry_index is None:
+            return
+        step = self.step_input.value()
+        last_time = (self.time_slider.maximum() // step) * step
+        if self.time_slider.value() >= last_time:
+            self.time_slider.setValue(0)
+        self.playback_timer.start()
+        self.play_button.setText("⏸ Pause")
+
+    def stop_playback(self) -> None:
+        self.playback_timer.stop()
+        if hasattr(self, "play_button"):
+            self.play_button.setText("▶ Play")
+
+    def advance_playback(self) -> None:
+        """Advance one time step and refresh map and entry counts via the slider."""
+        step = self.step_input.value()
+        current = self.time_slider.value()
+        last_time = (self.time_slider.maximum() // step) * step
+        if current >= last_time:
+            # Loop over the same selected day without pausing or changing date.
+            self.time_slider.setValue(0)
+        else:
+            self.time_slider.setValue(min(current + step, last_time))
+
     def change_time(self, direction: int) -> None:
         step = self.step_input.value()
         value = self.time_slider.value() + direction * step
@@ -1647,6 +2482,7 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{hours:02d}:{mins:02d}")
         self.refresh_active_sectors()
     def closeEvent(self, event) -> None:
+        self.stop_playback()
         if self.entry_thread is not None and self.entry_thread.isRunning():
             self.entry_thread.wait()
         super().closeEvent(event)
@@ -1680,6 +2516,87 @@ class MainWindow(QMainWindow):
             QLabel#selectedSector {
                 font-size: 16px;
                 font-weight: 700;
+            }
+            QFrame#sectorCard {
+                background-color: #ffffff;
+                border: 1px solid #dfe5ec;
+                border-radius: 13px;
+            }
+            QLabel#sectorCardEyebrow {
+                font-size: 10px;
+                font-weight: 700;
+                letter-spacing: 1px;
+                color: #718096;
+            }
+            QLabel#sectorCardName {
+                font-size: 17px;
+                font-weight: 700;
+                color: #172435;
+            }
+            QLabel#sectorCardLevel {
+                font-size: 11px;
+                font-weight: 700;
+                color: #174ea6;
+                background: #e7f0fb;
+                border-radius: 6px;
+                padding: 5px 9px;
+            }
+            QLabel#sectorCardCaption {
+                font-size: 11px;
+                color: #718096;
+            }
+            QLabel#sectorCardChartTitle {
+                font-size: 12px;
+                font-weight: 700;
+                color: #263648;
+                padding-top: 0px;
+                padding-bottom: 0px;
+            }
+            QLabel#sectorCardPeak {
+                font-size: 11px;
+                font-weight: 600;
+                color: #2563eb;
+                padding-top: 3px;
+            }
+            QLabel#sectorCardMetric {
+                font-size: 21px;
+                font-weight: 700;
+                color: #172435;
+            }
+            QLabel#sectorCardUtilTitle,
+            QLabel#sectorCardUtilValue {
+                font-size: 12px;
+                font-weight: 600;
+                color: #263648;
+            }
+            QFrame#sectorCardRule {
+                background: #e8edf3;
+                border: none;
+            }
+            QPushButton#sectorCardClose {
+                background: transparent;
+                border: none;
+                color: #677586;
+                border-radius: 5px;
+                font-size: 22px;
+                padding: 0px;
+            }
+            QPushButton#sectorCardClose:hover {
+                color: #172435;
+                background: #f1f5f9;
+            }
+            QPushButton#sectorCardDetails {
+                background: transparent;
+                border: none;
+                color: #174ea6;
+                border-radius: 5px;
+                font-size: 11px;
+                font-weight: 700;
+                padding: 4px 3px;
+                text-align: left;
+            }
+            QPushButton#sectorCardDetails:hover {
+                background: #edf4ff;
             }
             QLabel#fileType {
                 font-weight: 700;
@@ -1784,6 +2701,20 @@ class MainWindow(QMainWindow):
             QPushButton#primaryButton:hover {
                 background: #1d4ed8;
             }
+            QPushButton#playButton {
+                color: white;
+                background: #2563eb;
+                border: none;
+                padding: 7px 15px;
+                font-weight: 600;
+            }
+            QPushButton#playButton:hover {
+                background: #1d4ed8;
+            }
+            QPushButton#playButton:disabled {
+                background: #aeb8ca;
+                color: #ffffff;
+            }
             QPushButton#browseButton {
                 min-width: 80px;
             }
@@ -1811,12 +2742,13 @@ class MainWindow(QMainWindow):
                 font-weight: 700;
             }
             QLabel#activeLegend {
-                color: #6f9fca;
+                color: #8db7d6;
                 font-size: 11px;
                 font-weight: 600;
             }
             QLabel#selectedLegend {
-                color: #0b57d0;
+                /* Blue represents sectors using less than 80% of capacity. */
+                color: #2563eb;
                 font-size: 11px;
                 font-weight: 600;
             }
