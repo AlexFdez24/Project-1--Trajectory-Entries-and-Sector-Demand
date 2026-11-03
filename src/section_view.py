@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
+    QSplitter,
+    QSplitterHandle,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -102,7 +105,7 @@ class _ProfileCanvas(QWidget):
         super().__init__(parent)
         self.data = SectionData()
         self.setMouseTracking(True)
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(90)
         self.font = QFont("Arial", 8)
         self.bold_font = QFont("Arial", 8)
         self.bold_font.setBold(True)
@@ -357,12 +360,14 @@ class SectionProfileView(QFrame):
     sector_clicked = Signal(str)
     close_requested = Signal()
     corridor_changed = Signal(int)
+    expand_toggled = Signal(bool)
+    window_toggled = Signal(bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("sectionPanel")
         self.setStyleSheet(
-            "QFrame#sectionPanel { background: white; border-top: 2px solid %s; }" % SECTION_COLOR
+            "QFrame#sectionPanel { background: white; }"
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 4)
@@ -374,8 +379,10 @@ class SectionProfileView(QFrame):
         header.addWidget(self.title)
         self.summary = QLabel("")
         self.summary.setObjectName("hint")
-        header.addWidget(self.summary)
-        header.addStretch()
+        # The summary may be cut, but it never makes the header (and the panel) wider.
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.summary.setMinimumWidth(0)
+        header.addWidget(self.summary, 1)
         header.addWidget(QLabel("Corridor ±"))
         self.corridor_input = QSpinBox()
         self.corridor_input.setRange(1, 60)
@@ -386,6 +393,21 @@ class SectionProfileView(QFrame):
         )
         self.corridor_input.valueChanged.connect(self.corridor_changed.emit)
         header.addWidget(self.corridor_input)
+        self.expand_button = QPushButton("Expand")
+        self.expand_button.setObjectName("mapButton")
+        self.expand_button.setCheckable(True)
+        self.expand_button.setToolTip("Use the whole map area for the section (hides the 3D scene).")
+        self.expand_button.toggled.connect(self.expand_toggled.emit)
+        header.addWidget(self.expand_button)
+        self.window_button = QPushButton("Window")
+        self.window_button.setObjectName("mapButton")
+        self.window_button.setCheckable(True)
+        self.window_button.setToolTip(
+            "Open the section in its own window, which can be resized freely or moved\n"
+            "to another screen. Close that window to put the section back here."
+        )
+        self.window_button.toggled.connect(self.window_toggled.emit)
+        header.addWidget(self.window_button)
         close_button = QPushButton("✕")
         close_button.setObjectName("mapButton")
         close_button.setFixedWidth(32)
@@ -400,6 +422,12 @@ class SectionProfileView(QFrame):
     def corridor(self) -> float:
         return float(self.corridor_input.value())
 
+    def set_button_checked(self, button: QPushButton, checked: bool) -> None:
+        """Change a toggle button without emitting its signal."""
+        button.blockSignals(True)
+        button.setChecked(checked)
+        button.blockSignals(False)
+
     def set_data(self, data: SectionData) -> None:
         crossed = len({sector.name for sector in data.sectors if sector.primary})
         parts = [f"A → B {data.length:.0f} NM", f"{crossed} sectors at the selected FL crossed"]
@@ -408,3 +436,70 @@ class SectionProfileView(QFrame):
             parts.append(data.time_text)
         self.summary.setText("  ·  ".join(parts))
         self.canvas.set_data(data)
+
+
+# ===============================================================================================
+# Class: SectionWindow
+# Description: Separate top-level window holding the section panel ("Window" button). Closing it
+#              emits closed so the panel goes back under the 3D scene.
+# ===============================================================================================
+class SectionWindow(QWidget):
+    closed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Vertical section")
+        self.setStyleSheet("background: white;")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.resize(1100, 520)
+
+    def closeEvent(self, event) -> None:
+        self.closed.emit()
+        super().closeEvent(event)
+
+
+# ===============================================================================================
+# Class: GripSplitter
+# Description: Vertical splitter between the 3D scene and the section, with a visible handle
+#              (grip dots) so it is obvious it can be dragged.
+# ===============================================================================================
+class _GripHandle(QSplitterHandle):
+    def __init__(self, orientation, parent) -> None:
+        super().__init__(orientation, parent)
+        self.setCursor(Qt.CursorShape.SplitVCursor)
+        self.setToolTip("Drag to resize the 3D scene and the section")
+        self.hovered = False
+
+    def enterEvent(self, event) -> None:
+        self.hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), QColor("#fed7aa" if self.hovered else "#f1f5f9"))
+        painter.setPen(QPen(QColor(SECTION_COLOR), 2))
+        painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(SECTION_COLOR if self.hovered else AXIS_COLOR))
+        center_x = self.width() / 2
+        center_y = (self.height() - 1) / 2
+        for offset in (-12, -6, 0, 6, 12):
+            painter.drawEllipse(QPointF(center_x + offset, center_y), 1.6, 1.6)
+        painter.end()
+
+
+class GripSplitter(QSplitter):
+    def __init__(self, parent=None) -> None:
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self.setHandleWidth(12)
+
+    def createHandle(self) -> QSplitterHandle:
+        return _GripHandle(self.orientation(), self)

@@ -29,14 +29,20 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSpinBox,
-    QSplitter,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 from shapely.ops import polylabel, unary_union
 
-from src.section_view import SECTION_COLOR, SectionData, SectionProfileView, SectionSector
+from src.section_view import (
+    SECTION_COLOR,
+    GripSplitter,
+    SectionData,
+    SectionProfileView,
+    SectionSector,
+    SectionWindow,
+)
 from src.services.scene_3d import (
     PickVolume,
     SectionLine,
@@ -659,7 +665,7 @@ class SectorMap3DView(QWidget):
         layout.addLayout(toolbar)
 
         self.canvas = _SceneCanvas(self)
-        self.canvas.setMinimumHeight(200)
+        self.canvas.setMinimumHeight(110)
         self.canvas.clicked.connect(self.canvas_clicked)
         self.canvas.hovered.connect(self.canvas_hovered)
         self.canvas.left.connect(self.hover_timer.stop)
@@ -667,8 +673,11 @@ class SectorMap3DView(QWidget):
         self.section_view.sector_clicked.connect(self.sector_clicked.emit)
         self.section_view.close_requested.connect(self.clear_section)
         self.section_view.corridor_changed.connect(lambda _value: self.mark_dirty("section"))
+        self.section_view.expand_toggled.connect(self.set_section_expanded)
+        self.section_view.window_toggled.connect(self.set_section_window)
         self.section_view.hide()
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.section_window: SectionWindow | None = None
+        self.splitter = GripSplitter()
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.canvas)
         self.splitter.addWidget(self.section_view)
@@ -1511,17 +1520,57 @@ class SectorMap3DView(QWidget):
         self.section_button.setChecked(False)
         self.section_button.blockSignals(False)
         self.canvas.unsetCursor()
-        if self.section_view.isHidden():
+        if self.section_window is not None:
+            self.section_window.raise_()
+        elif self.section_view.isHidden():
             self.section_view.show()
             total = max(1, self.splitter.height())
-            self.splitter.setSizes([int(total * 0.6), int(total * 0.4)])
+            self.splitter.setSizes([int(total * 0.5), total - int(total * 0.5)])
         self.draw_section_line()
         self.mark_dirty("section", "labels")
+
+    def set_section_expanded(self, expanded: bool) -> None:
+        """Expand: the section uses the whole map area (the 3D scene is hidden meanwhile)."""
+        self.canvas.setVisible(not expanded)
+        if not expanded:
+            total = max(1, self.splitter.height())
+            self.splitter.setSizes([int(total * 0.5), total - int(total * 0.5)])
+
+    def set_section_window(self, detached: bool) -> None:
+        """Window: move the section panel to its own resizable window and back."""
+        view = self.section_view
+        if detached and self.section_window is None:
+            view.set_button_checked(view.expand_button, False)
+            view.expand_button.setEnabled(False)
+            self.canvas.setVisible(True)
+            window = SectionWindow(self)
+            window.closed.connect(lambda: self.set_section_window(False))
+            window.layout().addWidget(view)  # reparents the panel out of the splitter
+            view.show()
+            self.section_window = window
+            window.show()
+            window.raise_()
+        elif not detached and self.section_window is not None:
+            window, self.section_window = self.section_window, None
+            self.splitter.addWidget(view)
+            view.set_button_checked(view.window_button, False)
+            view.expand_button.setEnabled(True)
+            view.setVisible(self.state.section is not None)
+            window.closed.disconnect()
+            window.close()
+            window.deleteLater()
+            if self.state.section is not None:
+                total = max(1, self.splitter.height())
+                self.splitter.setSizes([int(total * 0.5), total - int(total * 0.5)])
 
     def clear_section(self) -> None:
         self.state.section = None
         self.state.section_start = None
         self.section_cache.clear()
+        if hasattr(self, "section_view"):
+            self.set_section_window(False)
+            self.section_view.set_button_checked(self.section_view.expand_button, False)
+            self.canvas.setVisible(True)
         if hasattr(self, "section_button"):
             self.section_button.setChecked(False)
         if hasattr(self, "section_view"):
