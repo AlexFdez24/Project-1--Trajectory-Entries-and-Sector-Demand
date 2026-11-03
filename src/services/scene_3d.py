@@ -648,3 +648,149 @@ class TrafficIndex:
         if len(covering) == 0:
             return None
         return self._interpolate(covering[:1], np.array([t]))[0]
+
+
+# ===================================================================================================
+# Vertical section (cross-section along a line drawn on the ground)
+#
+# A section goes from A to B on the ground, in scene coordinates (nautical miles). A point of the
+# scene is described by its distance along A->B ("d", 0 at A) and its signed lateral offset from
+# the line ("off", positive to the left of A->B). Aircraft and trajectories are shown when they lie
+# inside a corridor |off| <= corridor around the line.
+# ===================================================================================================
+
+# ==================================================================================
+# Function: ground_point
+# Description: Intersection of a view ray with the horizontal plane z = height.
+#
+# Inputs:
+#   origin, direction : Ray in scene coordinates [np.ndarray (3,)].
+#   height            : Height of the plane [float].
+#
+# Outputs:
+#   tuple | None      : (x, y) of the hit, None when the ray is parallel or points away.
+# ==================================================================================
+def ground_point(origin: np.ndarray, direction: np.ndarray, height: float = 0.0) -> tuple[float, float] | None:
+    dz = float(direction[2])
+    if abs(dz) < 1e-12:
+        return None
+    t = (height - float(origin[2])) / dz
+    if t < 0:
+        return None
+    point = origin + t * direction
+    return float(point[0]), float(point[1])
+
+
+# ==================================================================================
+# Class: SectionLine
+# Description: The line A->B of a vertical section and the conversions to section coordinates.
+# ==================================================================================
+@dataclass(frozen=True)
+class SectionLine:
+    ax: float
+    ay: float
+    bx: float
+    by: float
+
+    @property
+    def length(self) -> float:
+        return float(np.hypot(self.bx - self.ax, self.by - self.ay))
+
+    def _unit(self) -> tuple[float, float]:
+        length = self.length
+        if length <= 0:
+            return 1.0, 0.0
+        return (self.bx - self.ax) / length, (self.by - self.ay) / length
+
+    def project(self, x, y) -> tuple[np.ndarray, np.ndarray]:
+        """(distance along A->B, signed lateral offset) of scene points."""
+        ux, uy = self._unit()
+        dx = np.asarray(x, dtype=np.float64) - self.ax
+        dy = np.asarray(y, dtype=np.float64) - self.ay
+        return dx * ux + dy * uy, ux * dy - uy * dx
+
+    def intervals(self, footprint: BaseGeometry) -> list[tuple[float, float]]:
+        """Parts of the line inside a footprint, as sorted (d0, d1) distances."""
+        if self.length <= 0 or footprint is None or footprint.is_empty:
+            return []
+        line = shapely.LineString([(self.ax, self.ay), (self.bx, self.by)])
+        try:
+            hit = footprint.intersection(line)
+        except shapely.errors.GEOSException:
+            hit = footprint.buffer(0).intersection(line)
+        result = []
+        for part in getattr(hit, "geoms", [hit]):
+            if part.is_empty or part.geom_type not in ("LineString", "LinearRing"):
+                continue
+            xs, ys = np.asarray(part.coords).T
+            d, _ = self.project(xs, ys)
+            d0, d1 = float(d.min()), float(d.max())
+            if d1 - d0 > 1e-6:
+                result.append((max(0.0, d0), min(self.length, d1)))
+        result.sort()
+        # Join pieces that touch (a footprint made of neighbouring polygons).
+        joined: list[tuple[float, float]] = []
+        for d0, d1 in result:
+            if joined and d0 <= joined[-1][1] + 1e-6:
+                joined[-1] = (joined[-1][0], max(joined[-1][1], d1))
+            else:
+                joined.append((d0, d1))
+        return joined
+
+    def clip_pairs(self, pairs: np.ndarray, corridor: float) -> np.ndarray:
+        """Clip line pairs (2k x 3: x, y, flight level) to the corridor of the section.
+
+        Returns the visible parts as pairs (2m x 2: distance, flight level), using a vectorised
+        Liang-Barsky clip against the rectangle 0 <= d <= length, |off| <= corridor.
+        """
+        pairs = np.asarray(pairs, dtype=np.float64)
+        if len(pairs) < 2 or self.length <= 0:
+            return np.zeros((0, 2))
+        start, end = pairs[0::2], pairs[1::2]
+        d0, o0 = self.project(start[:, 0], start[:, 1])
+        d1, o1 = self.project(end[:, 0], end[:, 1])
+        dd, do = d1 - d0, o1 - o0
+        t_in = np.zeros(len(start))
+        t_out = np.ones(len(start))
+        keep = np.ones(len(start), dtype=bool)
+        for p, q in (
+            (-dd, d0), (dd, self.length - d0),
+            (-do, o0 + corridor), (do, corridor - o0),
+        ):
+            parallel = np.abs(p) < 1e-12
+            keep &= ~(parallel & (q < 0))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r = np.where(parallel, 0.0, q / np.where(parallel, 1.0, p))
+            entering = ~parallel & (p < 0)
+            leaving = ~parallel & (p > 0)
+            t_in = np.where(entering, np.maximum(t_in, r), t_in)
+            t_out = np.where(leaving, np.minimum(t_out, r), t_out)
+        keep &= t_in <= t_out
+        if not keep.any():
+            return np.zeros((0, 2))
+        fl0, fl1 = start[:, 2], end[:, 2]
+        result = np.empty((2 * int(keep.sum()), 2))
+        for column, t in ((0, t_in[keep]), (1, t_out[keep])):
+            result[column::2, 0] = d0[keep] + t * dd[keep]
+            result[column::2, 1] = fl0[keep] + t * (fl1[keep] - fl0[keep])
+        return result
+
+
+# ==================================================================================
+# Function: section_rectangles
+# Description: Cut of a sector by a vertical section: one rectangle per part of the line inside
+#              each layer of the sector.
+#
+# Inputs:
+#   line   : Section line [SectionLine].
+#   layers : (footprint, bottom FL, top FL) of each layer [Iterable[tuple]].
+#
+# Outputs:
+#   list   : (d0, d1, bottom FL, top FL) rectangles [list[tuple[float, float, float, float]]].
+# ==================================================================================
+def section_rectangles(line: SectionLine, layers) -> list[tuple[float, float, float, float]]:
+    rectangles = []
+    for footprint, bottom, top in layers:
+        for d0, d1 in line.intervals(footprint):
+            rectangles.append((d0, d1, float(bottom), float(top)))
+    return rectangles

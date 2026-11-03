@@ -257,3 +257,58 @@ def test_no_trail_without_traffic_or_length():
     traffic = make_traffic()
     assert len(traffic.trails_at(datetime(2016, 7, 28, 9, 0), seconds=60)) == 0
     assert len(traffic.trails_at(datetime(2016, 7, 28, 10, 5), seconds=0)) == 0
+
+
+# ---------------------------------------------------------------------------
+# Vertical section
+# ---------------------------------------------------------------------------
+from src.services.scene_3d import SectionLine, ground_point, section_rectangles  # noqa: E402
+
+
+def test_ground_point_of_a_downward_ray():
+    assert ground_point(np.array([1.0, 2.0, 10.0]), np.array([1.0, 0.0, -2.0])) == pytest.approx((6.0, 2.0))
+    assert ground_point(np.array([0.0, 0.0, 10.0]), np.array([1.0, 0.0, 0.0])) is None
+    assert ground_point(np.array([0.0, 0.0, 10.0]), np.array([0.0, 0.0, 1.0])) is None
+
+
+def test_section_projection_distance_and_offset():
+    line = SectionLine(0, 0, 10, 0)
+    d, off = line.project([5, 5], [3, -3])
+    assert list(d) == pytest.approx([5, 5])
+    assert list(off) == pytest.approx([3, -3])
+    assert line.length == pytest.approx(10)
+
+
+def test_section_intervals_through_concave_footprint():
+    # U shape: the line y = 5 crosses both arms, not the gap between them.
+    shape = Polygon([(0, 0), (10, 0), (10, 10), (7, 10), (7, 3), (3, 3), (3, 10), (0, 10)])
+    line = SectionLine(-5, 5, 15, 5)
+    assert np.allclose(line.intervals(shape), [(5, 8), (12, 15)])
+
+
+def test_section_intervals_join_touching_parts():
+    line = SectionLine(0, 0.5, 4, 0.5)
+    footprint = box(0, 0, 2, 1).union(box(2, 0, 3, 1))
+    assert np.allclose(line.intervals(footprint), [(0, 3)])
+    assert line.intervals(box(10, 10, 11, 11)) == []
+
+
+def test_section_rectangles_per_layer():
+    line = SectionLine(0, 1, 10, 1)
+    rectangles = section_rectangles(line, [(box(2, 0, 4, 2), 100, 200), (box(3, 0, 8, 2), 200, 350)])
+    assert np.allclose(rectangles, [(2, 4, 100, 200), (3, 8, 200, 350)])
+
+
+def test_clip_pairs_keeps_the_part_inside_the_corridor():
+    line = SectionLine(0, 0, 100, 0)
+    pairs = np.array([
+        [10, -20, 100], [10, 20, 300],   # crosses the corridor: clipped to |off| <= 5
+        [50, 30, 200], [60, 40, 200],    # outside
+        [-10, 0, 300], [20, 0, 300],     # starts before A: clipped at d = 0
+    ])
+    clipped = line.clip_pairs(pairs, corridor=5)
+    assert clipped.shape == (4, 2)
+    assert clipped[0] == pytest.approx([10, 175])
+    assert clipped[1] == pytest.approx([10, 225])
+    assert clipped[2] == pytest.approx([0, 300])
+    assert clipped[3] == pytest.approx([20, 300])

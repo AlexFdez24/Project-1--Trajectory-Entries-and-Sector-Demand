@@ -29,14 +29,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSpinBox,
+    QSplitter,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 from shapely.ops import polylabel, unary_union
 
+from src.section_view import SECTION_COLOR, SectionData, SectionProfileView, SectionSector
 from src.services.scene_3d import (
     PickVolume,
+    SectionLine,
+    ground_point,
+    section_rectangles,
     mercator,
     PrismMesh,
     SceneProjection,
@@ -262,6 +267,7 @@ class _Label:
     bold: bool = False
     border: str | None = None
     pinned: bool = False  # kept inside the view instead of hidden when off-screen
+    fill: str | None = None  # box colour (white when None)
 
 
 # =============================================================================================
@@ -319,7 +325,9 @@ class _LabelLayer(GLGraphicsItem):
             painter.setPen(
                 QPen(QColor(label.border), 1.4) if label.border else QPen(QColor(255, 255, 255, 0))
             )
-            painter.setBrush(QBrush(QColor(255, 255, 255, 228)))
+            painter.setBrush(
+                QBrush(QColor(label.fill)) if label.fill else QBrush(QColor(255, 255, 255, 228))
+            )
             painter.drawRoundedRect(box, 3, 3)
             painter.setFont(font)
             painter.setPen(QColor(label.color))
@@ -499,6 +507,9 @@ class _ViewState:
     entries: list = field(default_factory=list)
     window: tuple[datetime, datetime] | None = None
     overlays_visible: bool = True
+    # Vertical section: the line A->B (scene coordinates) and, while drawing it, the first point.
+    section: SectionLine | None = None
+    section_start: tuple[float, float] | None = None
     # Moment at which the traffic is drawn: the window start, or in between while animating.
     traffic_time: datetime | None = None
 
@@ -539,6 +550,13 @@ class SectorMap3DView(QWidget):
         self.hover_timer.setSingleShot(True)
         self.hover_timer.setInterval(70)
         self.hover_timer.timeout.connect(self.update_hover)
+        # Last traffic / sector flights drawn, reused by the vertical section
+        # (scene x, y and flight level; see update_traffic / update_flights).
+        self.section_traffic: tuple | None = None
+        self.section_trails = np.zeros((0, 3))
+        self.section_paths: list[tuple[np.ndarray, bool]] = []
+        self.section_markers: list[tuple[np.ndarray, str]] = []
+        self.section_cache: dict[str, tuple] = {}
         # Playback animation (see set_playback / show_entries).
         self.playback_interval_ms = 0
         self.animation: tuple[datetime, datetime, float] | None = None  # from, to, duration ms
@@ -627,6 +645,15 @@ class SectorMap3DView(QWidget):
         tilted_view_button.setObjectName("mapButton")
         tilted_view_button.setToolTip("Oblique view from the south.")
         tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
+        self.section_button = QPushButton("Section")
+        self.section_button.setObjectName("mapButton")
+        self.section_button.setCheckable(True)
+        self.section_button.setToolTip(
+            "Vertical section: click two points A and B on the ground to see the flight level\n"
+            "profile of the sectors and the traffic along that line. Click again to cancel."
+        )
+        self.section_button.toggled.connect(self.section_mode_toggled)
+        toolbar.addWidget(self.section_button)
         toolbar.addWidget(top_view_button)
         toolbar.addWidget(tilted_view_button)
         layout.addLayout(toolbar)
@@ -636,7 +663,18 @@ class SectorMap3DView(QWidget):
         self.canvas.clicked.connect(self.canvas_clicked)
         self.canvas.hovered.connect(self.canvas_hovered)
         self.canvas.left.connect(self.hover_timer.stop)
-        layout.addWidget(self.canvas, 1)
+        self.section_view = SectionProfileView()
+        self.section_view.sector_clicked.connect(self.sector_clicked.emit)
+        self.section_view.close_requested.connect(self.clear_section)
+        self.section_view.corridor_changed.connect(lambda _value: self.mark_dirty("section"))
+        self.section_view.hide()
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.canvas)
+        self.splitter.addWidget(self.section_view)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        layout.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
         hint = QLabel(
@@ -694,13 +732,23 @@ class SectorMap3DView(QWidget):
         self.marker_item = gl.GLScatterPlotItem(pxMode=True, glOptions=SOLID_OPTIONS)
         self.marker_item.setDepthValue(TRAFFIC_DEPTH + 2)
 
+        # Vertical section: line on the ground and a translucent vertical "curtain" above it.
+        self.section_line_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
+        self.section_line_item.setDepthValue(TRAFFIC_DEPTH + 3)
+        self.section_curtain_item = gl.GLMeshItem(
+            meshdata=gl.MeshData(vertexes=np.zeros((3, 3)), faces=np.array([[0, 1, 2]])),
+            color=_rgba(SECTION_COLOR, 0.13), smooth=False, glOptions=TRANSLUCENT_OPTIONS,
+        )
+        self.section_curtain_item.setDepthValue(LEVEL_PLANE_DEPTH + 1)
+
         self.label_layer = _LabelLayer()
 
         for item in (
             self.ground_item, self.terrain_wide_item, self.terrain_item, self.graticule_item,
             self.footprint_item,
             self.level_plane_item, self.level_cut_item, self.traffic_item, self.trail_item,
-            self.path_item, self.inside_item, self.marker_item, self.label_layer,
+            self.path_item, self.inside_item, self.marker_item, self.section_line_item,
+            self.section_curtain_item, self.label_layer,
         ):
             item.setVisible(False)
             canvas.addItem(item)
@@ -709,7 +757,8 @@ class SectorMap3DView(QWidget):
         self.scaled_items = [
             self.level_plane_item, self.level_cut_item, self.traffic_item, self.trail_item,
             self.path_item,
-            self.inside_item, self.marker_item, self.label_layer,
+            self.inside_item, self.marker_item, self.section_line_item, self.section_curtain_item,
+            self.label_layer,
         ]
 
     # ------------------------------------------------------------------
@@ -746,6 +795,7 @@ class SectorMap3DView(QWidget):
         self.trajectories = list(trajectories)
         self.traffic = None
         self.stop_animation()
+        self.clear_section()  # its coordinates depend on the projection, which is rebuilt
         self.projection = None
         self.geometry_cache.clear()
         self.fitted_bounds = None
@@ -841,6 +891,8 @@ class SectorMap3DView(QWidget):
             self.update_labels()
         if "scale" in dirty:
             self.update_scale()
+        if dirty & {"section", "sectors", "level", "colors", "traffic", "flights", "visibility"}:
+            self.update_section()
         self.update_status_text()
         self.canvas.update()
 
@@ -1048,6 +1100,16 @@ class SectorMap3DView(QWidget):
                     pinned=True,
                 )
             )
+        line = self.state.section
+        if line is not None:
+            top = float(self.projection.z(max(self.max_level, 100.0)))
+            for text, x, y in (("A", line.ax, line.ay), ("B", line.bx, line.by)):
+                labels.append(
+                    _Label(
+                        position=(x, y, top), text=text, color="#ffffff", priority=3e12,
+                        bold=True, border=SECTION_COLOR, fill=SECTION_COLOR,
+                    )
+                )
         self.label_layer.set_labels(labels)
 
     # ------------------------------------------------------------------
@@ -1270,6 +1332,8 @@ class SectorMap3DView(QWidget):
         if self.projection is None:
             return
         self.update_traffic()
+        if self.state.section is not None:
+            self.update_section()
         self.update_status_text()
         self.canvas.update()
 
@@ -1285,6 +1349,11 @@ class SectorMap3DView(QWidget):
                 QApplication.restoreOverrideCursor()
         return self.traffic
 
+    def section_points(self, path: np.ndarray) -> np.ndarray:
+        """(longitude, latitude, FL) rows -> (scene x, scene y, FL) rows."""
+        x, y = self.projection.xy(path[:, 0], path[:, 1])
+        return np.column_stack((x, y, path[:, 2]))
+
     def scene_points(self, longitude, latitude, flight_level) -> np.ndarray:
         x, y = self.projection.xy(longitude, latitude)
         return np.column_stack((x, y, self.projection.z(flight_level))).astype(np.float32)
@@ -1294,6 +1363,8 @@ class SectorMap3DView(QWidget):
         moment = self.state.traffic_time
         if moment is None and self.state.window is not None:
             moment = self.state.traffic_time = self.state.window[0]
+        self.section_traffic = None
+        self.section_trails = np.zeros((0, 3))
         if not self.traffic_input.isChecked() or moment is None:
             self.traffic_item.setVisible(False)
             self.trail_item.setVisible(False)
@@ -1326,12 +1397,16 @@ class SectorMap3DView(QWidget):
         colors = np.tile(_rgba(TRAFFIC_COLOR, 0.85), (len(points), 1)).astype(np.float32)
         colors[highlighted] = _rgba(FLIGHT_INSIDE_COLOR, 1.0)
         sizes = np.where(highlighted, 8.0, 4.5).astype(np.float32)
+        self.section_traffic = (points[:, 0], points[:, 1], snapshot.flight_level, highlighted)
         _set_points(
             self.traffic_item, points[inside], color=colors[inside], size=sizes[inside]
         )
 
         if self.trails_input.isChecked():
             pairs = traffic.trails_at(moment, TRAIL_SECONDS)
+            if len(pairs):
+                trail_x, trail_y = self.projection.xy(pairs[:, 0], pairs[:, 1])
+                self.section_trails = np.column_stack((trail_x, trail_y, pairs[:, 2]))
             pairs = self.scene_points(pairs[:, 0], pairs[:, 1], pairs[:, 2]) if len(pairs) else pairs
             if len(pairs):
                 keep = within(pairs[1::2])  # by the newer end of each pair
@@ -1344,6 +1419,8 @@ class SectorMap3DView(QWidget):
 
     def update_flights(self) -> None:
         self.flight_count = 0
+        self.section_paths = []
+        self.section_markers = []
         entries = self.state.entries if self.state.selected else []
         if not self.flights_input.isChecked() or not entries:
             for item in (self.path_item, self.inside_item, self.marker_item):
@@ -1360,7 +1437,12 @@ class SectorMap3DView(QWidget):
             inside = traffic.path(entry.flight_identifier, entry.entry_time, entry.exit_time)
             if len(path):
                 outside_pairs.append(_pairs(self.scene_points(path[:, 0], path[:, 1], path[:, 2])))
+                self.section_paths.append((self.section_points(path), False))
             if len(inside):
+                section_inside = self.section_points(inside)
+                self.section_paths.append((section_inside, True))
+                self.section_markers.append((section_inside[0], ENTRY_COLOR))
+                self.section_markers.append((section_inside[-1], EXIT_COLOR))
                 inside_pairs.append(
                     _pairs(self.scene_points(inside[:, 0], inside[:, 1], inside[:, 2]))
                 )
@@ -1385,12 +1467,176 @@ class SectorMap3DView(QWidget):
 
     def update_status_text(self) -> None:
         parts = []
+        if self.section_button.isChecked():
+            parts.append(
+                "Section: click point A on the ground" if self.state.section_start is None
+                else "Section: click point B"
+            )
         moment = self.state.traffic_time or (self.state.window[0] if self.state.window else None)
         if moment is not None and self.traffic_input.isChecked():
             parts.append(f"{self.traffic_count} aircraft at {moment:%H:%M}")
         if self.state.selected and self.flights_input.isChecked():
             parts.append(f"{self.flight_count} flights into {self.state.selected}")
         self.scene_status.setText("  ·  ".join(parts))
+
+    # ------------------------------------------------------------------
+    # Vertical section
+    # ------------------------------------------------------------------
+    def section_mode_toggled(self, checked: bool) -> None:
+        """Section button: while checked, the next two clicks on the ground are A and B."""
+        self.state.section_start = None
+        if checked:
+            self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.canvas.unsetCursor()
+        self.draw_section_line()
+        self.update_status_text()
+
+    def section_click(self, position: QPointF) -> None:
+        point = self.ground_hit(position)
+        if point is None:
+            return
+        if self.state.section_start is None:
+            self.state.section_start = point
+            self.draw_section_line(point)
+            self.update_status_text()
+            return
+        (ax, ay), (bx, by) = self.state.section_start, point
+        if np.hypot(bx - ax, by - ay) < 1.0:
+            return  # same point twice: wait for a real B
+        self.state.section = SectionLine(ax, ay, bx, by)
+        self.state.section_start = None
+        self.section_cache.clear()
+        self.section_button.blockSignals(True)
+        self.section_button.setChecked(False)
+        self.section_button.blockSignals(False)
+        self.canvas.unsetCursor()
+        if self.section_view.isHidden():
+            self.section_view.show()
+            total = max(1, self.splitter.height())
+            self.splitter.setSizes([int(total * 0.6), int(total * 0.4)])
+        self.draw_section_line()
+        self.mark_dirty("section", "labels")
+
+    def clear_section(self) -> None:
+        self.state.section = None
+        self.state.section_start = None
+        self.section_cache.clear()
+        if hasattr(self, "section_button"):
+            self.section_button.setChecked(False)
+        if hasattr(self, "section_view"):
+            self.section_view.hide()
+        if hasattr(self, "section_line_item"):
+            self.draw_section_line()
+            self.mark_dirty("labels")
+
+    def ground_hit(self, position: QPointF) -> tuple[float, float] | None:
+        if self.projection is None:
+            return None
+        origin, direction = self.canvas.ray(position)
+        return ground_point(origin, direction, 0.0)
+
+    def draw_section_line(self, hover: tuple[float, float] | None = None) -> None:
+        """Line A-B on the ground and the vertical curtain above it (or the line being drawn)."""
+        line = self.state.section
+        start = self.state.section_start
+        if line is None and start is not None and hover is not None:
+            line = SectionLine(start[0], start[1], hover[0], hover[1])
+        if line is None or line.length <= 0:
+            self.section_line_item.setVisible(False)
+            self.section_curtain_item.setVisible(False)
+            if start is not None:
+                # Only A so far: a small cross on the ground.
+                x, y = start
+                size = 4.0
+                _set_lines(
+                    self.section_line_item,
+                    np.array([[x - size, y, 0], [x + size, y, 0], [x, y - size, 0], [x, y + size, 0]],
+                             dtype=np.float32),
+                    color=_rgba(SECTION_COLOR), width=3.0, antialias=True,
+                )
+            self.canvas.update()
+            return
+        top = float(self.projection.z(max(self.max_level, 100.0)))
+        a = (line.ax, line.ay)
+        b = (line.bx, line.by)
+        _set_lines(
+            self.section_line_item,
+            np.array([[*a, 0], [*b, 0], [*a, 0], [*a, top], [*b, 0], [*b, top], [*a, top], [*b, top]],
+                     dtype=np.float32),
+            color=_rgba(SECTION_COLOR), width=2.6, antialias=True,
+        )
+        self.section_curtain_item.setMeshData(
+            vertexes=np.array([[*a, 0], [*b, 0], [*b, top], [*a, top]], dtype=np.float32),
+            faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32),
+        )
+        self.section_curtain_item.setVisible(True)
+        self.canvas.update()
+
+    def section_sector_rectangles(self, name: str, geometry: _SectorGeometry, line: SectionLine) -> list:
+        cached = self.section_cache.get(name)
+        if cached is not None and cached[0] is geometry:
+            return cached[1]
+        rectangles = section_rectangles(
+            line,
+            [
+                (layer.footprint, layer.bottom_level, display_top(layer.bottom_level, layer.top_level))
+                for layer in geometry.layers
+            ],
+        )
+        self.section_cache[name] = (geometry, rectangles)
+        return rectangles
+
+    def update_section(self) -> None:
+        line = self.state.section
+        if line is None or self.projection is None:
+            return
+        self.draw_section_line()
+        corridor = self.section_view.corridor()
+        primary = {sector.name for sector in self.state.primary}
+        data = SectionData(
+            length=line.length,
+            corridor=corridor,
+            flight_level=self.state.flight_level,
+            level_color=LEVEL_PLANE_COLOR,
+            aircraft_color=TRAFFIC_COLOR,
+            highlight_color=FLIGHT_INSIDE_COLOR,
+            trail_color=TRAIL_COLOR,
+            path_color=FLIGHT_PATH_COLOR,
+        )
+        if self.state.overlays_visible:
+            for name, items in self.sector_items.items():
+                style = self.style_for(name)
+                geometry = items.geometry
+                levels = f"{level_text(geometry.bottom_level)} – {level_text(geometry.top_level)}"
+                for d0, d1, bottom, top in self.section_sector_rectangles(name, geometry, line):
+                    data.sectors.append(
+                        SectionSector(
+                            name=name, d0=d0, d1=d1, bottom=bottom, top=top,
+                            fill=style.fill, fill_alpha=style.fill_alpha, edge=style.edge,
+                            text=style.text, primary=name in primary,
+                            selected=name == self.state.selected, level_text=levels,
+                        )
+                    )
+        if self.section_traffic is not None:
+            x, y, levels, highlighted = self.section_traffic
+            distance, offset = line.project(x, y)
+            inside = (np.abs(offset) <= corridor) & (distance >= 0) & (distance <= line.length)
+            data.aircraft = np.column_stack((distance[inside], np.asarray(levels)[inside]))
+            data.aircraft_highlighted = np.asarray(highlighted)[inside]
+            data.trails = line.clip_pairs(self.section_trails, corridor)
+        if self.flights_input.isChecked():
+            outside = [line.clip_pairs(_pairs(points), corridor) for points, inner in self.section_paths if not inner]
+            inner = [line.clip_pairs(_pairs(points), corridor) for points, inner in self.section_paths if inner]
+            data.paths = np.concatenate(outside) if outside else np.zeros((0, 2))
+            data.inside_paths = np.concatenate(inner) if inner else np.zeros((0, 2))
+            for point, color in self.section_markers:
+                distance, offset = line.project(point[0], point[1])
+                if abs(float(offset)) <= corridor and 0 <= float(distance) <= line.length:
+                    data.markers.append((float(distance), float(point[2]), color))
+        if self.state.traffic_time is not None:
+            data.time_text = f"{self.state.traffic_time:%H:%M}"
+        self.section_view.set_data(data)
 
     # ------------------------------------------------------------------
     # Picking
@@ -1417,11 +1663,21 @@ class SectorMap3DView(QWidget):
         return (hit[0].sector_name, False) if hit is not None else None
 
     def canvas_clicked(self, position: QPointF) -> None:
+        if self.section_button.isChecked():
+            self.section_click(position)
+            return
         hit = self.pick(position)
         if hit is not None and hit[1]:
             self.sector_clicked.emit(hit[0])
 
     def canvas_hovered(self, position: QPointF) -> None:
+        if self.section_button.isChecked():
+            # Rubber band from A to the mouse while the section is being drawn.
+            if self.state.section_start is not None:
+                hover = self.ground_hit(position)
+                if hover is not None:
+                    self.draw_section_line(hover)
+            return
         self.hover_position = position
         self.hover_timer.start()
 
