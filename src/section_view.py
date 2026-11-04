@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from math import ceil, floor, log10
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -74,6 +74,37 @@ class SectionData:
     inside_paths: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # pairs, inside
     markers: list[tuple[float, float, str]] = field(default_factory=list)  # (d, FL, colour)
     time_text: str = ""
+
+
+# ===============================================================================================
+# Class: ElidedLabel
+# Description: Label whose text never makes its layout (and so the main window) wider: when it
+#              does not fit it is cut with "…" and the full text is shown as a tooltip.
+#              Plain QLabels ask for their whole text width, which on small screens pushed the
+#              window wider than the screen every time the status text grew.
+# ===============================================================================================
+class ElidedLabel(QLabel):
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+        self.update()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setFont(self.font())
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        painter.drawText(rect, int(self.alignment()), text)
+        painter.end()
 
 
 def _nice_step(span: float, target_ticks: int) -> float:
@@ -377,11 +408,9 @@ class SectionProfileView(QFrame):
         self.title = QLabel("Vertical section")
         self.title.setStyleSheet(f"font-weight: 700; color: {SECTION_COLOR};")
         header.addWidget(self.title)
-        self.summary = QLabel("")
+        self.summary = ElidedLabel("")
         self.summary.setObjectName("hint")
-        # The summary may be cut, but it never makes the header (and the panel) wider.
-        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.summary.setMinimumWidth(0)
+        self.summary.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.summary, 1)
         header.addWidget(QLabel("Corridor ±"))
         self.corridor_input = QSpinBox()

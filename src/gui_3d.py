@@ -42,6 +42,7 @@ from src.section_view import (
     SectionProfileView,
     SectionSector,
     SectionWindow,
+    ElidedLabel,
 )
 from src.services.scene_3d import (
     PickVolume,
@@ -135,6 +136,7 @@ ANIMATION_FRAME_MS = 33
 ANIMATION_FILL = 0.92  # part of the playback interval used by the movement
 MAX_ANIMATED_STEP = timedelta(minutes=30)
 TRAIL_SECONDS = 180.0
+SCENE_HINT = "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
 
 
 @dataclass(frozen=True)
@@ -639,10 +641,11 @@ class SectorMap3DView(QWidget):
         self.vertical_scale_input.setToolTip("Vertical exaggeration of the flight levels.")
         self.vertical_scale_input.valueChanged.connect(lambda _value: self.mark_dirty("scale"))
         toolbar.addWidget(self.vertical_scale_input)
-        toolbar.addStretch()
-        self.scene_status = QLabel("")
+        # Variable text: takes the free space and is cut with "…" rather than widening the window.
+        self.scene_status = ElidedLabel("")
         self.scene_status.setObjectName("hint")
-        toolbar.addWidget(self.scene_status)
+        self.scene_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addWidget(self.scene_status, 1)
         top_view_button = QPushButton("Top")
         top_view_button.setObjectName("mapButton")
         top_view_button.setToolTip("Look straight down, north up.")
@@ -659,6 +662,10 @@ class SectorMap3DView(QWidget):
             "profile of the sectors and the traffic along that line. Click again to cancel."
         )
         self.section_button.toggled.connect(self.section_mode_toggled)
+        self.section_button.setStyleSheet(
+            f"QPushButton#mapButton:checked {{ background: #ffedd5; color: #9a3412;"
+            f" border: 1px solid {SECTION_COLOR}; }}"
+        )
         toolbar.addWidget(self.section_button)
         toolbar.addWidget(top_view_button)
         toolbar.addWidget(tilted_view_button)
@@ -686,12 +693,10 @@ class SectorMap3DView(QWidget):
         layout.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
-        hint = QLabel(
-            "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
-        )
-        hint.setObjectName("hint")
-        footer.addWidget(hint)
-        footer.addStretch()
+        self.footer_hint = ElidedLabel(SCENE_HINT)
+        self.footer_hint.setObjectName("hint")
+        self.footer_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        footer.addWidget(self.footer_hint, 1)
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
@@ -1477,10 +1482,16 @@ class SectorMap3DView(QWidget):
     def update_status_text(self) -> None:
         parts = []
         if self.section_button.isChecked():
-            parts.append(
-                "Section: click point A on the ground" if self.state.section_start is None
-                else "Section: click point B"
+            # Drawing a section: the instructions replace the navigation hint, in orange.
+            self.footer_hint.setText(
+                "Section: click point A on the ground  (press Section again to cancel)"
+                if self.state.section_start is None
+                else "Section: click point B on the ground  (press Section again to cancel)"
             )
+            self.footer_hint.setStyleSheet(f"color: {SECTION_COLOR}; font-weight: 700;")
+        else:
+            self.footer_hint.setText(SCENE_HINT)
+            self.footer_hint.setStyleSheet("")
         moment = self.state.traffic_time or (self.state.window[0] if self.state.window else None)
         if moment is not None and self.traffic_input.isChecked():
             parts.append(f"{self.traffic_count} aircraft at {moment:%H:%M}")
