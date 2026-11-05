@@ -51,6 +51,7 @@ from src.services.analysis_features import (
     position_at, relevant_segments,
     segment_endpoints,
 )
+from src.map_switcher import SectorMapSwitcher
 from src.gui_analysis import (
     ConfigurationTimeline, FlightInspectorDialog, HotspotExplorerDialog,
 )
@@ -1327,7 +1328,7 @@ class MainWindow(QMainWindow):
         self.file_inputs: dict[str, QLineEdit] = {}
         self.file_requirement_labels: dict[str, QLabel] = {}
         self.browse_buttons: dict[str, QPushButton] = {}
-        self.setWindowTitle("Trajectory, Entries and Sector Demand")
+        self.setWindowTitle("")
         self.resize(1500, 940)
         self.build_ui()
         self.apply_style()
@@ -1803,10 +1804,19 @@ class MainWindow(QMainWindow):
         map_header.addWidget(zoom_in_button)
         map_header.addWidget(fit_button)
         map_layout.addLayout(map_header)
-        self.sector_map = SectorMapView()
-        self.sector_map.setObjectName("sectorMapView")
+        map_2d = SectorMapView()
+        map_2d.setObjectName("sectorMapView")
+        self.sector_map = SectorMapSwitcher(map_2d)
+        self.sector_map.context_provider = self._active_sectors_any_level
         self.sector_map.sector_clicked.connect(self.show_sector_card_from_map)
         self.sector_map.view_changed.connect(self.schedule_sector_card_position)
+        # Keep the mode selector beside the FL indicator in the existing header.
+        map_header.insertSpacing(map_header.indexOf(self.map_level_label) + 1, 12)
+        map_header.insertWidget(
+            map_header.indexOf(self.map_level_label) + 2,
+            self.sector_map.mode_switch,
+        )
+        # The same floating sector card now works on both map modes.
         self.sector_card = SectorInfoCard(self.sector_map.viewport())
         self.sector_card.close_requested.connect(self.close_sector_card)
         self.sector_card.details_requested.connect(self.open_card_entry_details)
@@ -2201,6 +2211,7 @@ class MainWindow(QMainWindow):
             )
             self.update_load_progress(97, "Preparing overview...")
             self.update_overview(opening_scheme_file, invalid_capacities)
+            self.sector_map.set_trajectories(self.trajectories)
             self.show_overview_page()
             # Fit when Overview has a real viewport, not while it is hidden.
             QTimer.singleShot(0, self.sector_map.fit_to_sectors)
@@ -2703,6 +2714,8 @@ class MainWindow(QMainWindow):
             self.entry_sector_input.blockSignals(False)
             self.update_sector_status_colors()
             self.update_entry_sector_preview(None)
+            start, end = self.window_bounds()
+            self.sector_map.show_entries(None, [], start, end)
             return
 
         row = selected[0].row()
@@ -2749,6 +2762,7 @@ class MainWindow(QMainWindow):
                 self.entry_table.setItem(row, col, cell)
         if not self.sector_card.isHidden():
             self.update_sector_card()
+        self.sector_map.show_entries(sector, sector_entries, start, end)
 
     def show_flight_inspector(self) -> None:
         row = self.entry_table.currentRow()
@@ -2956,6 +2970,14 @@ class MainWindow(QMainWindow):
                 self.sector_table.selectRow(row)
                 self.sector_table.scrollToItem(item)
                 return
+    def _active_sectors_any_level(self) -> list:
+        """Active sectors at all flight levels, used as 3D context volumes."""
+        if self.airspace is None:
+            return []
+        centre = self.centre_input.currentText()
+        acc_name = None if centre == "All centres" else centre
+        return self.airspace.active_sectors(self.selected_datetime(), acc_name)
+
     def selected_datetime(self) -> datetime:
         selected_date = self.date_input.date()
         minutes = self.time_slider.value()
@@ -3107,11 +3129,14 @@ class MainWindow(QMainWindow):
             self.time_slider.setValue(0)
         self.playback_timer.start()
         self.play_button.setText("⏸ Pause")
+        self.sector_map.set_playback(self.playback_timer.interval())
 
     def stop_playback(self) -> None:
         self.playback_timer.stop()
         if hasattr(self, "play_button"):
             self.play_button.setText("▶ Play")
+        if hasattr(self, "sector_map"):
+            self.sector_map.set_playback(0)
 
     def advance_playback(self) -> None:
         """Advance one time step and refresh map and entry counts via the slider."""

@@ -1,5 +1,0 @@
-# Base project requirements plus the 3D view (python main_3d.py).
--r requirements.txt
-numpy>=1.24
-pyqtgraph>=0.13.7
-PyOpenGL>=3.1
