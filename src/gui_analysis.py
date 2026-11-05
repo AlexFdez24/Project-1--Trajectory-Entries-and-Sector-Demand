@@ -1,10 +1,13 @@
+"""Optional investigation dialogs and COS change marker for the PySide6 GUI."""
+from __future__ import annotations
+
 from collections import defaultdict
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -114,22 +117,6 @@ class HotspotExplorerDialog(QDialog):
             color: #50647b;
             font-size: 13px;
         }
-        QFrame#hotspotSummaryCard {
-            background-color: #e7eef8;
-            border: 1px solid #d2dfef;
-            border-radius: 8px;
-        }
-        QDialog#hotspotExplorerDialog QLabel#hotspotSummary {
-            color: #193d65;
-            font-size: 13px;
-            font-weight: 700;
-        }
-        QCheckBox#hotspotOnlyOverloaded {
-            color: #223b57;
-            font-size: 13px;
-            font-weight: 600;
-            spacing: 9px;
-        }
         QTableWidget#hotspotTable {
             background-color: #ffffff;
             alternate-background-color: #f5f8fc;
@@ -205,32 +192,12 @@ class HotspotExplorerDialog(QDialog):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Windows ranked by demand / scaled capacity. Only sectors active at the "
-            "window start and visible at the selected FL are considered; "
-            "entry counts include all flight levels."
+            "Only sectors active at the window start and visible at the "
+            "selected FL are considered; entry counts include all flight levels."
         )
         subtitle.setObjectName("hotspotSubtitle")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
-
-        overloaded = sum(item.utilisation > 1 for item in hotspots)
-        summary_card = QFrame()
-        summary_card.setObjectName("hotspotSummaryCard")
-        summary_layout = QHBoxLayout(summary_card)
-        summary_layout.setContentsMargins(14, 10, 14, 10)
-        self.summary = QLabel(
-            f"{len(hotspots)} highest-demand windows · {overloaded} above capacity "
-            "(in the displayed results)"
-        )
-        self.summary.setObjectName("hotspotSummary")
-        self.summary.setWordWrap(True)
-        summary_layout.addWidget(self.summary)
-        layout.addWidget(summary_card)
-
-        self.only_overloaded = QCheckBox("Show overloaded windows only (>100%)")
-        self.only_overloaded.setObjectName("hotspotOnlyOverloaded")
-        self.only_overloaded.toggled.connect(self.filter_rows)
-        layout.addWidget(self.only_overloaded)
 
         self.table = QTableWidget(len(hotspots), 6)
         self.table.setObjectName("hotspotTable")
@@ -281,9 +248,6 @@ class HotspotExplorerDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         actions = QHBoxLayout()
-        help_text = QLabel("Double-click a row to inspect it in Overview.")
-        help_text.setObjectName("hotspotSubtitle")
-        actions.addWidget(help_text)
         actions.addStretch()
         jump = QPushButton("Go to selected window")
         jump.setObjectName("hotspotJump")
@@ -297,17 +261,10 @@ class HotspotExplorerDialog(QDialog):
         if hotspots:
             self.table.selectRow(0)
         else:
-            self.summary.setText("No matching windows with entries and valid capacity")
             jump.setEnabled(False)
 
-    def filter_rows(self, only_overloaded: bool) -> None:
-        for row, hotspot in enumerate(self.hotspots):
-            self.table.setRowHidden(row, only_overloaded and hotspot.utilisation <= 1)
-        if self.table.currentRow() >= 0 and self.table.isRowHidden(self.table.currentRow()):
-            self.table.clearSelection()
-
     def jump_to(self, row: int) -> None:
-        if row < 0 or row >= len(self.hotspots) or self.table.isRowHidden(row):
+        if row < 0 or row >= len(self.hotspots):
             return
         hotspot = self.hotspots[row]
         self.hotspot_selected.emit(hotspot.sector, hotspot.start)
