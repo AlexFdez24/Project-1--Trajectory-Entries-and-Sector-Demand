@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QDateEdit,
+    QDialog,
     QFileDialog,
     QFrame,
     QGraphicsItem,
@@ -54,6 +55,9 @@ from src.gui_analysis import (
     ConfigurationTimeline, FlightInspectorDialog, HotspotExplorerDialog,
 )
 from src.services.entry_exporter import export_entries_csv
+from src.services.demand_exporter import (
+    collect_overview_demand_rows, daily_sample_times, export_overview_demand_csv,
+)
 from src.services.trajectory_entry_detector import detect_entries
 from src.parsers.accs_parser import parse_accs
 from src.parsers.are_parser import parse_are
@@ -1342,9 +1346,11 @@ class MainWindow(QMainWindow):
         self.files_page = self.create_files_page()
         self.overview_page = self.create_overview_page()
         self.entries_page = self.create_entries_page()
+        self.export_page = self.create_export_page()
         self.pages.addWidget(self.files_page)
         self.pages.addWidget(self.overview_page)
         self.pages.addWidget(self.entries_page)
+        self.pages.addWidget(self.export_page)
         layout.addWidget(self.pages)
     def create_top_nav(self) -> QFrame:
         nav = QFrame()
@@ -1361,17 +1367,23 @@ class MainWindow(QMainWindow):
         self.entries_button = QPushButton("Entry details")
         self.entries_button.setObjectName("navButton")
         self.entries_button.setCheckable(True)
+        self.export_button = QPushButton("Export results")
+        self.export_button.setObjectName("navButton")
+        self.export_button.setCheckable(True)
         group = QButtonGroup(self)
         group.setExclusive(True)
         group.addButton(self.files_button)
         group.addButton(self.overview_button)
         group.addButton(self.entries_button)
+        group.addButton(self.export_button)
         self.files_button.clicked.connect(self.show_files_page)
         self.overview_button.clicked.connect(self.show_overview_page)
         self.entries_button.clicked.connect(self.show_entries_page)
+        self.export_button.clicked.connect(self.show_export_page)
         layout.addWidget(self.files_button)
         layout.addWidget(self.overview_button)
         layout.addWidget(self.entries_button)
+        layout.addWidget(self.export_button)
         layout.addStretch()
         return nav
     def show_files_page(self) -> None:
@@ -1396,6 +1408,14 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(self.entries_page)
         self.entries_button.setChecked(True)
         self.ensure_entries_sector_selected()
+
+    def show_export_page(self) -> None:
+        self.stop_playback()
+        if hasattr(self, "sector_card") and not self.sector_card.isHidden():
+            self.close_sector_card()
+        self.pages.setCurrentWidget(self.export_page)
+        self.export_button.setChecked(True)
+        self.refresh_export_parameters()
 
     def ensure_entries_sector_selected(self) -> None:
         """Avoid an empty Entry details view when active sectors are available."""
@@ -1790,7 +1810,8 @@ class MainWindow(QMainWindow):
         self.sector_card = SectorInfoCard(self.sector_map.viewport())
         self.sector_card.close_requested.connect(self.close_sector_card)
         self.sector_card.details_requested.connect(self.open_card_entry_details)
-        self.sector_map.viewport().installEventFilter(self)
+        self._sector_map_viewport = self.sector_map.viewport()
+        self._sector_map_viewport.installEventFilter(self)
         zoom_out_button.clicked.connect(self.sector_map.zoom_out)
         zoom_in_button.clicked.connect(self.sector_map.zoom_in)
         fit_button.clicked.connect(self.sector_map.fit_to_sectors)
@@ -1852,6 +1873,183 @@ class MainWindow(QMainWindow):
         timeline_layout.addWidget(self.configuration_timeline, 1, 1)
         main_layout.addWidget(timeline)
         return page
+    def _make_export_info_button(self, title: str, description: str) -> QPushButton:
+        info = QPushButton("i")
+        info.setObjectName("entryInfoButton")
+        info.setFixedSize(29, 29)
+        info.setCursor(Qt.CursorShape.PointingHandCursor)
+        info.setToolTip(f"Information about {title}")
+        info.setAccessibleName(f"Information about {title}")
+        info.clicked.connect(
+            lambda checked=False, heading=title, explanation=description:
+                self.show_entry_action_information(heading, explanation)
+        )
+        return info
+
+    def create_export_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        panel = QFrame()
+        panel.setObjectName("panel")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(25, 20, 25, 22)
+        panel_layout.setSpacing(16)
+
+        heading = QLabel("Export results")
+        heading.setObjectName("pageTitle")
+        panel_layout.addWidget(heading)
+
+        self.export_parameters_label = QLabel("Load data to enable CSV exports")
+        self.export_parameters_label.setObjectName("exportParameters")
+        self.export_parameters_label.setWordWrap(True)
+        panel_layout.addWidget(self.export_parameters_label)
+
+        entries_group = self._export_group("Sector entries", "Entries detected in the loaded data, using the current Minimum time in sector and Reentry time")
+        entries_content = entries_group.layout()
+        self.export_entries_button = QPushButton("Export all entries CSV")
+        self.export_entries_button.setObjectName("primaryButton")
+        self.export_entries_button.setEnabled(False)
+        self.export_entries_button.clicked.connect(self.export_all_entries)
+        self._add_export_action(
+            entries_content, "All entries",
+            "Every detected entry in the loaded data, across all dates and sectors.",
+            self.export_entries_button,
+            "Export all entries CSV",
+            "Exports all entries calculated with the current Minimum time in sector "
+            "and Reentry time, across all loaded dates and sectors.\n\n"
+            "CSV columns:\n"
+            "• Trajectory: flight ID\n"
+            "• Date: entry date (YYYY-MM-DD)\n"
+            "• Sector: operational sector\n"
+            "• Entry / Exit: time (HH:MM:SS)\n"
+            "• Duration: duration in seconds (rounded)\n\n"
+        )
+        self.export_window_button = QPushButton("Export window entries CSV")
+        self.export_window_button.setEnabled(False)
+        self.export_window_button.clicked.connect(self.export_window_entries)
+        self._add_export_action(
+            entries_content, "Selected window — entries",
+            "Entries from every sector whose entry time is inside the Overview window.",
+            self.export_window_button,
+            "Export window entries CSV",
+            "Exports detected entries whose entry timestamps are in the Overview "
+            "[start time, start time + window) interval.\n\n"
+            "CSV columns:\n"
+            "• Trajectory: flight ID\n"
+            "• Date: entry date (YYYY-MM-DD)\n"
+            "• Sector: operational sector\n"
+            "• Entry / Exit: time (HH:MM:SS)\n"
+            "• Duration: duration in seconds (rounded)\n\n"
+        )
+        panel_layout.addWidget(entries_group)
+
+        demand_group = self._export_group("Sector demand", "Entries and scaled capacity, using the same rules as the Overview table")
+        demand_content = demand_group.layout()
+        self.export_demand_day_button = QPushButton("Export daily demand CSV")
+        self.export_demand_day_button.setEnabled(False)
+        self.export_demand_day_button.clicked.connect(self.export_daily_demand)
+        self._add_export_action(
+            demand_content, "Entire selected day - demand",
+            "Demand for each Step during the selected day, using the current Window, Centre and FL.",
+            self.export_demand_day_button,
+            "Export daily demand CSV",
+            "Calculates demand from 00:00 to the last Step start of the selected "
+            "Overview date. For each time, it uses [start time, start time + window) "
+            "and includes sectors active at the start and visible at the selected FL.\n\n"
+            "CSV columns:\n"
+            "• Sector: operational sector\n"
+            "• WindowStart: start of the time window (HH:MM:SS)\n"
+            "• WindowEnd: end of the time window (HH:MM:SS)\n"
+            "• Entries: number of detected entries\n"
+            "• Capacity: scaled capacity\n"
+            "• UsagePercent: percentage of capacity used\n"
+            "• Overloaded: boolean indicating if the sector is overloaded\n"
+            "Capacity is scaled from the hourly CSV by Window / 60."
+        )
+        self.export_demand_window_button = QPushButton("Export window demand CSV")
+        self.export_demand_window_button.setEnabled(False)
+        self.export_demand_window_button.clicked.connect(self.export_window_demand)
+        self._add_export_action(
+            demand_content, "Selected window — demand",
+            "All sectors shown in Overview at the current time considering the window.",
+            self.export_demand_window_button,
+            "Export window demand CSV",
+            "Exports the Overview sector table for the currently selected Date, "
+            "Time, Centre and FL, with the current Window.\n\n"
+            "CSV columns:\n"
+            "• Sector: operational sector\n"
+            "• WindowStart: start of the time window (HH:MM:SS)\n"
+            "• WindowEnd: end of the time window (HH:MM:SS)\n"
+            "• Entries: number of detected entries\n"
+            "• Capacity: scaled capacity\n"
+            "• UsagePercent: percentage of capacity used\n"
+            "• Overloaded: boolean indicating if the sector is overloaded\n"
+            "Capacity is scaled from the hourly CSV by Window / 60."
+        )
+        panel_layout.addWidget(demand_group)
+
+        self.export_result_status = QLabel("")
+        self.export_result_status.setObjectName("hint")
+        self.export_result_status.setWordWrap(True)
+        panel_layout.addWidget(self.export_result_status)
+        panel_layout.addStretch()
+        layout.addWidget(panel, 1)
+        return page
+
+    @staticmethod
+    def _export_group(title: str, subtitle: str) -> QFrame:
+        group = QFrame()
+        group.setObjectName("exportGroup")
+        body = QVBoxLayout(group)
+        body.setContentsMargins(18, 15, 18, 15)
+        body.setSpacing(11)
+        label = QLabel(title)
+        label.setObjectName("exportGroupTitle")
+        body.addWidget(label)
+        desc = QLabel(subtitle)
+        desc.setObjectName("exportGroupDescription")
+        desc.setWordWrap(True)
+        body.addWidget(desc)
+        return group
+
+    def _add_export_action(
+        self, parent: QVBoxLayout, title: str, subtitle: str,
+        action_button: QPushButton, help_title: str, help_text: str,
+    ) -> None:
+        row = QHBoxLayout()
+        row.setSpacing(13)
+        labels = QVBoxLayout()
+        labels.setSpacing(3)
+        name = QLabel(title)
+        name.setObjectName("exportActionTitle")
+        labels.addWidget(name)
+        description = QLabel(subtitle)
+        description.setObjectName("exportActionDescription")
+        description.setWordWrap(True)
+        labels.addWidget(description)
+        row.addLayout(labels, 1)
+        action_button.setMinimumWidth(230)
+        row.addWidget(action_button)
+        row.addWidget(self._make_export_info_button(help_title, help_text))
+        parent.addLayout(row)
+
+    def refresh_export_parameters(self) -> None:
+        if not hasattr(self, "export_parameters_label"):
+            return
+        moment = self.selected_datetime()
+        centre = self.centre_input.currentText()
+        self.export_parameters_label.setText(
+            f"Overview settings  ·  {moment:%d/%m/%Y %H:%M}  ·  "
+            f"Window {self.window_input.value()} min  ·  "
+            f"Step {self.step_input.value()} min  ·  {centre}  ·  "
+            f"FL{self.flight_level_input.value()}  ·  "
+            f"Minimum time in sector {self.minimum_time_input.value()} s  ·  "
+            f"Reentry time {self.reentry_time_input.value()} s"
+        )
+
     def create_entries_page(self) -> QWidget:
         page = QWidget()
         main_layout = QVBoxLayout(page)
@@ -1864,9 +2062,8 @@ class MainWindow(QMainWindow):
         entry_layout.setContentsMargins(18, 16, 18, 18)
         entry_layout.setSpacing(12)
 
-        # Compact summary on the left, true sector footprint in the unused
-        # header area, and export controls on the far right. This keeps the
-        # entry table at essentially the same height as before.
+        # Compact summary on the left and the true sector footprint at right.
+        # A double-click on any table row opens Flight Inspector directly.
         entry_header = QHBoxLayout()
         entry_header.setSpacing(18)
         header_left = QVBoxLayout()
@@ -1909,34 +2106,6 @@ class MainWindow(QMainWindow):
         )
         entry_header.addWidget(self.entry_sector_preview, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.inspect_flight_button = QPushButton("Inspect flight")
-        self.inspect_flight_button.setToolTip(
-            "Show the original SO6 trajectory and entry/exit positions for the selected entry."
-        )
-        self.inspect_flight_button.setEnabled(False)
-        self.inspect_flight_button.clicked.connect(self.show_flight_inspector)
-        self.export_entries_button = QPushButton("Export all CSV")
-        self.export_entries_button.setEnabled(False)
-        self.export_entries_button.setToolTip(
-            "Export all calculated entries, not just the selected window."
-        )
-        self.export_entries_button.clicked.connect(self.export_all_entries)
-
-        self.export_window_button = QPushButton("Export window CSV")
-        self.export_window_button.setEnabled(False)
-        self.export_window_button.setToolTip(
-            "Export all sectors' entries within the date/time window shown. "
-            "Step sets the time-slider increments."
-        )
-        self.export_window_button.clicked.connect(self.export_window_entries)
-
-        export_buttons = QVBoxLayout()
-        export_buttons.setSpacing(6)
-        export_buttons.addWidget(self.inspect_flight_button)
-        export_buttons.addWidget(self.export_entries_button)
-        export_buttons.addWidget(self.export_window_button)
-        export_buttons.addStretch()
-        entry_header.addLayout(export_buttons)
         entry_layout.addLayout(entry_header)
 
         self.entry_table = QTableWidget()
@@ -1951,9 +2120,6 @@ class MainWindow(QMainWindow):
         self.entry_table.setAlternatingRowColors(True)
         self.entry_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.entry_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.entry_table.itemSelectionChanged.connect(
-            lambda: self.inspect_flight_button.setEnabled(bool(self.entry_table.selectedItems()))
-        )
         self.entry_table.cellDoubleClicked.connect(
             lambda _row, _col: self.show_flight_inspector()
         )
@@ -1988,6 +2154,8 @@ class MainWindow(QMainWindow):
         self.current_sector_name = None
         self.export_entries_button.setEnabled(False)
         self.export_window_button.setEnabled(False)
+        self.export_demand_day_button.setEnabled(False)
+        self.export_demand_window_button.setEnabled(False)
         self.entry_table.setRowCount(0)
         self.entry_window_label.setText("Waiting for entries...")
         self.entries_status.setText("Loading data...")
@@ -2136,6 +2304,8 @@ class MainWindow(QMainWindow):
         self.entry_index = None
         self.export_entries_button.setEnabled(False)
         self.export_window_button.setEnabled(False)
+        self.export_demand_day_button.setEnabled(False)
+        self.export_demand_window_button.setEnabled(False)
         self.entries_status.setText("Recalculating entries...")
         self.entry_calculation_status.setText("Calculating entries...")
         self.entry_progress.setValue(0)
@@ -2197,6 +2367,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(700, self.hide_completed_entry_progress)
         self.export_entries_button.setEnabled(bool(entries))
         self.export_window_button.setEnabled(True)
+        self.export_demand_day_button.setEnabled(True)
+        self.export_demand_window_button.setEnabled(True)
         self.load_progress.setRange(0, 100)
         self.update_load_progress(100, f"{len(entries):,} entries calculated")
         self.set_loading_state(False)
@@ -2228,6 +2400,139 @@ class MainWindow(QMainWindow):
         self.entry_calculation_status.setText("Entry calculation failed")
         QMessageBox.critical(self, "Entry calculation", message)
 
+    def show_entry_action_information(self, title: str, explanation: str) -> None:
+        """Compact, readable help dialog without QMessageBox's wide icon column."""
+        dialog = QDialog(self)
+        dialog.setObjectName("entryActionHelpDialog")
+        dialog.setWindowTitle(title)
+        dialog.setModal(True)
+        dialog.setStyleSheet("""
+            QDialog#entryActionHelpDialog {
+                background: #f4f7fb;
+            }
+            QLabel#actionHelpIcon {
+                color: #174ea6;
+                background: #e5efff;
+                border: 1px solid #c9dcf8;
+                border-radius: 13px;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QLabel#actionHelpTitle {
+                color: #17283c;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            QLabel#actionHelpBody {
+                color: #243b53;
+                font-size: 13px;
+            }
+            QPushButton#actionHelpClose {
+                color: #ffffff;
+                background: #2563eb;
+                border: none;
+                border-radius: 7px;
+                padding: 8px 20px;
+                font-weight: 600;
+                min-width: 75px;
+            }
+            QPushButton#actionHelpClose:hover {
+                background: #1d4ed8;
+            }
+        """)
+
+        content = QVBoxLayout(dialog)
+        content.setContentsMargins(22, 20, 22, 18)
+        content.setSpacing(14)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        icon = QLabel("i")
+        icon.setObjectName("actionHelpIcon")
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setFixedSize(26, 26)
+        header.addWidget(icon)
+        heading = QLabel(title)
+        heading.setObjectName("actionHelpTitle")
+        header.addWidget(heading)
+        header.addStretch()
+        content.addLayout(header)
+
+        description = QLabel(explanation)
+        description.setObjectName("actionHelpBody")
+        description.setTextFormat(Qt.TextFormat.PlainText)
+        description.setWordWrap(True)
+        description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        description.setFixedWidth(524)
+        content.addWidget(description)
+
+        actions = QHBoxLayout()
+        actions.addStretch()
+        close_button = QPushButton("Close")
+        close_button.setObjectName("actionHelpClose")
+        close_button.setDefault(True)
+        close_button.clicked.connect(dialog.accept)
+        actions.addWidget(close_button)
+        content.addLayout(actions)
+
+        dialog.setFixedWidth(568)
+        dialog.adjustSize()
+        dialog.exec()
+
+    def _demand_export_rows(self, daily: bool):
+        moment = self.selected_datetime()
+        centre = self.centre_input.currentText()
+        sample_times = (
+            daily_sample_times(moment.date(), self.step_input.value())
+            if daily else [moment]
+        )
+        return collect_overview_demand_rows(
+            self.airspace, self.entry_index, self.capacity_by_sector,
+            sample_times, self.window_input.value(),
+            centre=None if centre == "All centres" else centre,
+            flight_level=self.flight_level_input.value(),
+        )
+
+    def _export_demand(self, daily: bool) -> None:
+        if self.airspace is None or self.entry_index is None:
+            return
+        moment = self.selected_datetime()
+        centre_name = self.centre_input.currentText()
+        centre = "all_centres" if centre_name == "All centres" else centre_name
+        centre = "".join(c if c.isalnum() or c in "-_" else "_" for c in centre)
+        if daily:
+            suggested = (
+                f"demand_day_{moment:%Y%m%d}_window{self.window_input.value()}min_"
+                f"step{self.step_input.value()}min_FL{self.flight_level_input.value()}_"
+                f"{centre}.csv"
+            )
+        else:
+            suggested = (
+                f"demand_window_{moment:%Y%m%d_%H%M}_"
+                f"{self.window_input.value()}min_FL{self.flight_level_input.value()}_"
+                f"{centre}.csv"
+            )
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export sector demand", suggested, "CSV files (*.csv)"
+        )
+        if not filename:
+            return
+        try:
+            rows = self._demand_export_rows(daily)
+            export_overview_demand_csv(rows, filename)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Export sector demand", str(error))
+            return
+        self.export_result_status.setText(
+            f"Saved {len(rows):,} sector demand rows to {Path(filename).name}"
+        )
+
+    def export_daily_demand(self) -> None:
+        self._export_demand(daily=True)
+
+    def export_window_demand(self) -> None:
+        self._export_demand(daily=False)
+
     def export_all_entries(self) -> None:
         if self.entry_index is None:
             return
@@ -2238,6 +2543,9 @@ class MainWindow(QMainWindow):
             return
         try:
             export_entries_csv(self.entries, filename, include_date=True)
+            self.export_result_status.setText(
+                f"Saved {len(self.entries):,} entries to {Path(filename).name}"
+            )
         except OSError as error:
             QMessageBox.critical(self, "Export entries", str(error))
 
@@ -2253,7 +2561,7 @@ class MainWindow(QMainWindow):
 
         suggested_name = (
             f"entries_{start:%Y%m%d_%H%M}_"
-            f"{self.window_input.value()}min_step{self.step_input.value()}min.csv"
+            f"{self.window_input.value()}min.csv"
         )
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export entries for selected window", suggested_name,
@@ -2263,6 +2571,9 @@ class MainWindow(QMainWindow):
             return
         try:
             export_entries_csv(window_entries, filename, include_date=True)
+            self.export_result_status.setText(
+                f"Saved {len(window_entries):,} entries to {Path(filename).name}"
+            )
         except OSError as error:
             QMessageBox.critical(self, "Export entries", str(error))
 
@@ -2527,9 +2838,11 @@ class MainWindow(QMainWindow):
         )
 
     def eventFilter(self, watched, event) -> bool:
+        # The map may already be destroyed during Qt/Python shutdown.
+        # Compare against its cached Python viewport wrapper; do not call
+        # sector_map.viewport() on a deleted C++ object.
         if (
-            hasattr(self, "sector_map")
-            and watched is self.sector_map.viewport()
+            watched is getattr(self, "_sector_map_viewport", None)
             and event.type() == QEvent.Type.Resize
         ):
             self.schedule_sector_card_position()
@@ -3014,6 +3327,34 @@ class MainWindow(QMainWindow):
                 font-size: 13px;
                 font-weight: 600;
             }
+            QFrame#exportGroup {
+                background: #ffffff;
+                border: 1px solid #dbe4ef;
+                border-radius: 10px;
+            }
+            QLabel#exportParameters {
+                color: #405a77;
+                background: #eaf2fc;
+                border: 1px solid #d9e5f5;
+                border-radius: 7px;
+                padding: 11px 12px;
+                font-size: 12px;
+            }
+            QLabel#exportGroupTitle {
+                color: #17283c;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QLabel#exportGroupDescription,
+            QLabel#exportActionDescription {
+                color: #60748c;
+                font-size: 12px;
+            }
+            QLabel#exportActionTitle {
+                color: #17283c;
+                font-size: 13px;
+                font-weight: 700;
+            }
             QFrame#topNav,
             QFrame#panel,
             QFrame#controls,
@@ -3067,6 +3408,19 @@ class MainWindow(QMainWindow):
             QPushButton#playButton:disabled {
                 background: #aeb8ca;
                 color: #ffffff;
+            }
+            QPushButton#entryInfoButton {
+                color: #174ea6;
+                background: #eaf2ff;
+                border: 1px solid #b8d0ee;
+                border-radius: 14px;
+                padding: 0;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            QPushButton#entryInfoButton:hover {
+                background: #d8e9ff;
+                border-color: #8db5e8;
             }
             QPushButton#browseButton {
                 min-width: 80px;
