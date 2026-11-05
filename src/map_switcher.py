@@ -44,6 +44,9 @@ class SectorMapSwitcher(QWidget):
         self._last_entries: tuple | None = None
         self._overlays_visible = True
         self._playback_interval_ms = 0
+        # Optional callable returning the other active sectors (any level) for the 3D view,
+        # used when set_sectors is called without context_sectors.
+        self.context_provider = None
 
         self.stack = QStackedWidget()
         self.stack.addWidget(map_2d)
@@ -176,6 +179,11 @@ class SectorMapSwitcher(QWidget):
         """reference_sectors: only used by the 2D map to frame an empty interval.
         context_sectors: other active sectors (any level), only drawn by the 3D view."""
         sectors = list(sectors)
+        if context_sectors is None and self.context_provider is not None:
+            try:
+                context_sectors = self.context_provider()
+            except Exception:
+                context_sectors = None
         self._last_sectors = (sectors, flight_level, list(context_sectors or []))
         self._last_statuses = {}
         self._last_selected = None
