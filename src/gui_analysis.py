@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QLabel, QPushButton, QSizePolicy, QStyledItemDelegate, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.services.analysis_features import (
@@ -88,6 +88,19 @@ class ConfigurationTimeline(QWidget):
         super().mousePressEvent(event)
 
 
+class _PreserveSelectedForegroundDelegate(QStyledItemDelegate):
+    """Keep each item's foreground colour when its row is selected."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        foreground = index.data(Qt.ItemDataRole.ForegroundRole)
+        if foreground is not None and foreground.style() != Qt.BrushStyle.NoBrush:
+            from PySide6.QtGui import QPalette
+            option.palette.setBrush(
+                QPalette.ColorRole.HighlightedText, foreground
+            )
+
+
 class HotspotExplorerDialog(QDialog):
     """Self-contained light theme with readable selected rows on macOS Dark Mode.
 
@@ -125,7 +138,6 @@ class HotspotExplorerDialog(QDialog):
             border: 1px solid #d6e1ed;
             border-radius: 8px;
             selection-background-color: #dbeafe;
-            selection-color: #132b4a;
             font-size: 13px;
         }
         QTableWidget#hotspotTable::item {
@@ -133,7 +145,6 @@ class HotspotExplorerDialog(QDialog):
         }
         QTableWidget#hotspotTable::item:selected {
             background-color: #dbeafe;
-            color: #132b4a;
         }
         QTableWidget#hotspotTable QHeaderView::section {
             background-color: #e9f0f9;
@@ -193,7 +204,7 @@ class HotspotExplorerDialog(QDialog):
 
         subtitle = QLabel(
             "Only sectors active at the window start and visible at the "
-            "selected FL are considered; entry counts include all flight levels."
+            "selected FL are considered. Entry counts include all flight levels."
         )
         subtitle.setObjectName("hotspotSubtitle")
         subtitle.setWordWrap(True)
@@ -206,6 +217,12 @@ class HotspotExplorerDialog(QDialog):
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # The delegate preserves each cell's own foreground (including red
+        # over-capacity usage) while Qt paints the selected-row highlight.
+        self.table.setItemDelegate(_PreserveSelectedForegroundDelegate(self.table))
+        # Keep row selection, but suppress the focused/current-cell indicator so
+        # the clicked cell is not visually distinguished from the rest of the row.
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
@@ -223,7 +240,7 @@ class HotspotExplorerDialog(QDialog):
             palette.setColor(group, QPalette.ColorRole.AlternateBase, QColor("#f5f8fc"))
             palette.setColor(group, QPalette.ColorRole.Text, QColor("#17283c"))
             palette.setColor(group, QPalette.ColorRole.Highlight, QColor("#dbeafe"))
-            palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor("#132b4a"))
+            palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor("#17283c"))
         self.table.setPalette(palette)
 
         for row, hotspot in enumerate(hotspots):
@@ -243,7 +260,14 @@ class HotspotExplorerDialog(QDialog):
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
+                # Keep the original font so selection can add/remove bold
+                # without changing the cell's colour or existing emphasis.
+                item.setData(Qt.ItemDataRole.UserRole, item.font())
+                # Preserve each cell's foreground explicitly across selection.
+                item.setData(Qt.ItemDataRole.UserRole + 1, item.foreground())
                 self.table.setItem(row, col, item)
+
+        self.table.itemSelectionChanged.connect(self._update_selected_row_font)
         self.table.cellDoubleClicked.connect(lambda row, _: self.jump_to(row))
         layout.addWidget(self.table, 1)
 
@@ -262,6 +286,25 @@ class HotspotExplorerDialog(QDialog):
             self.table.selectRow(0)
         else:
             jump.setEnabled(False)
+
+    def _update_selected_row_font(self) -> None:
+        selected_row = self.table.currentRow()
+        for row in range(self.table.rowCount()):
+            for column in range(self.table.columnCount()):
+                item = self.table.item(row, column)
+                if item is None:
+                    continue
+                original_font = item.data(Qt.ItemDataRole.UserRole)
+                if original_font is None:
+                    continue
+                font = QFont(original_font)
+                # Selected cells are bold; unselected cells return to their
+                # original weight, including the already-bold red percentages.
+                font.setBold(row == selected_row or original_font.bold())
+                item.setFont(font)
+                original_foreground = item.data(Qt.ItemDataRole.UserRole + 1)
+                if original_foreground is not None:
+                    item.setForeground(original_foreground)
 
     def jump_to(self, row: int) -> None:
         if row < 0 or row >= len(self.hotspots):
@@ -316,7 +359,7 @@ class FlightInspectorDialog(QDialog):
         QLabel#inspectorStatValue {
             color: #162d49;
             font-size: 18px;
-            font-weight: 700;
+            font-weight: 400;
         }
         QFrame#inspectorMeta {
             background: #e7eef8;

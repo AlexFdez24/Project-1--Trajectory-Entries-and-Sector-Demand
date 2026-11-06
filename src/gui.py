@@ -1522,14 +1522,11 @@ class MainWindow(QMainWindow):
         panel_layout.addWidget(self.load_progress)
         panel_layout.addSpacing(8)
         bottom = QHBoxLayout()
-        hint = QLabel("ACCS limits the project to the control centres included in accs.txt.")
-        hint.setObjectName("hint")
         self.default_files_button = QPushButton("Default files")
         self.default_files_button.clicked.connect(self.load_default_files)
         self.load_button = QPushButton("Load data")
         self.load_button.setObjectName("primaryButton")
         self.load_button.clicked.connect(self.load_data)
-        bottom.addWidget(hint)
         bottom.addStretch()
         bottom.addWidget(self.default_files_button)
         bottom.addWidget(self.load_button)
@@ -1917,7 +1914,7 @@ class MainWindow(QMainWindow):
         self.export_parameters_label.setWordWrap(True)
         panel_layout.addWidget(self.export_parameters_label)
 
-        entries_group = self._export_group("Sector entries", "Entries detected in the loaded data, using the current Minimum time in sector and Reentry time")
+        entries_group = self._export_group("Sector entries", "Entries detected in the loaded data, using the current Minimum time in sector and Reentry time.")
         entries_content = entries_group.layout()
         self.export_entries_button = QPushButton("Export all entries CSV")
         self.export_entries_button.setObjectName("primaryButton")
@@ -1942,11 +1939,11 @@ class MainWindow(QMainWindow):
         self.export_window_button.clicked.connect(self.export_window_entries)
         self._add_export_action(
             entries_content, "Selected window — entries",
-            "Entries from every sector whose entry time is inside the Overview window.",
+            "Entries from every sector whose entry time is inside the Overview Window.",
             self.export_window_button,
             "Export window entries CSV",
             "Exports detected entries whose entry timestamps are in the Overview "
-            "[start time, start time + window) interval.\n\n"
+            "[start time, start time + Window) interval.\n\n"
             "CSV columns:\n"
             "• Trajectory: flight ID\n"
             "• Date: entry date (YYYY-MM-DD)\n"
@@ -1956,7 +1953,7 @@ class MainWindow(QMainWindow):
         )
         panel_layout.addWidget(entries_group)
 
-        demand_group = self._export_group("Sector demand", "Entries and scaled capacity, using the same rules as the Overview table")
+        demand_group = self._export_group("Sector demand", "Entries and scaled capacity, using the same rules as the Overview table.")
         demand_content = demand_group.layout()
         self.export_demand_day_button = QPushButton("Export daily demand CSV")
         self.export_demand_day_button.setEnabled(False)
@@ -1967,7 +1964,7 @@ class MainWindow(QMainWindow):
             self.export_demand_day_button,
             "Export daily demand CSV",
             "Calculates demand from 00:00 to the last Step start of the selected "
-            "Overview date. For each time, it uses [start time, start time + window) "
+            "Overview date. For each time, it uses [start time, start time + Window) "
             "and includes sectors active at the start and visible at the selected FL.\n\n"
             "CSV columns:\n"
             "• Sector: operational sector\n"
@@ -1984,7 +1981,7 @@ class MainWindow(QMainWindow):
         self.export_demand_window_button.clicked.connect(self.export_window_demand)
         self._add_export_action(
             demand_content, "Selected window — demand",
-            "All sectors shown in Overview at the current time considering the window.",
+            "All sectors shown in Overview at the current time considering the Window.",
             self.export_demand_window_button,
             "Export window demand CSV",
             "Exports the Overview sector table for the currently selected Date, "
