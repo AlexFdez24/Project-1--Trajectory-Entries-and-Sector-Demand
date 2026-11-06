@@ -1,3 +1,4 @@
+from src.gui import styles
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -136,57 +137,14 @@ class SectorMapSwitcher(QWidget):
         # Force a light popup even when macOS/Windows uses a dark appearance.
         self.options_menu.setObjectName("viewOptionsMenu")
         self.options_menu.setStyleSheet(
-            """
-            QMenu#viewOptionsMenu {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #cbd5e1;
-                padding: 0px;
-            }
-            """
+            styles.OPTIONS_MENU_QSS
         )
         self.options_button.setMenu(self.options_menu)
         switch_layout.addSpacing(6)
         switch_layout.addWidget(self.options_button)
         self.options_button.hide()
         self.mode_switch.setStyleSheet(
-            """
-            QPushButton#viewMode2d, QPushButton#viewMode3d {
-                color: #111111;
-                background: white;
-                border: 1px solid #cbd1d8;
-                padding: 4px 14px;
-                font-weight: 600;
-            }
-            QPushButton#viewMode2d {
-                border-top-left-radius: 5px;
-                border-bottom-left-radius: 5px;
-                border-top-right-radius: 0;
-                border-bottom-right-radius: 0;
-            }
-            QPushButton#viewMode3d {
-                border-left: none;
-                border-top-right-radius: 5px;
-                border-bottom-right-radius: 5px;
-                border-top-left-radius: 0;
-                border-bottom-left-radius: 0;
-            }
-            QPushButton#viewMode2d:checked, QPushButton#viewMode3d:checked {
-                color: #174ea6;
-                background: #e8eef8;
-            }
-            QPushButton#viewOptions3d {
-                color: #174ea6;
-                background: white;
-                border: 1px solid #cbd1d8;
-                border-radius: 5px;
-                padding: 4px 9px;
-                font-weight: 600;
-            }
-            QPushButton#viewOptions3d:pressed {
-                background: #e8eef8;
-            }
-            """
+            styles.VIEW_MODE_SWITCH_QSS
         )
 
     def __getattr__(self, name: str):
@@ -272,7 +230,7 @@ class SectorMapSwitcher(QWidget):
         if report_error:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            from src.gui_3d import SectorMap3DView
+            from .gui_3d import SectorMap3DView
 
             view = SectorMap3DView()
         except Exception as error:  # missing pyqtgraph / PyOpenGL or no OpenGL driver

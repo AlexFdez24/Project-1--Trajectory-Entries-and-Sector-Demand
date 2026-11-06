@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from src.gui import styles
+from .styles import SECTION_COLOR, AXIS_COLOR, GRID_COLOR, BACKGROUND
+
 from dataclasses import dataclass, field
 from math import ceil, floor, log10
 
@@ -33,10 +36,6 @@ from PySide6.QtWidgets import (
 #              only draws it.
 # ===============================================================================================
 
-SECTION_COLOR = "#ea580c"
-AXIS_COLOR = "#64748b"
-GRID_COLOR = "#e2e8f0"
-BACKGROUND = "#ffffff"
 
 
 @dataclass
@@ -398,7 +397,7 @@ class SectionProfileView(QFrame):
         super().__init__(parent)
         self.setObjectName("sectionPanel")
         self.setStyleSheet(
-            "QFrame#sectionPanel { background: white; }"
+            styles.SECTION_PANEL_QSS
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 4)
@@ -406,7 +405,7 @@ class SectionProfileView(QFrame):
         header = QHBoxLayout()
         header.setSpacing(8)
         self.title = QLabel("Vertical section")
-        self.title.setStyleSheet(f"font-weight: 700; color: {SECTION_COLOR};")
+        self.title.setStyleSheet(styles.SECTION_TITLE_QSS)
         header.addWidget(self.title)
         self.summary = ElidedLabel("")
         self.summary.setObjectName("hint")
@@ -478,7 +477,7 @@ class SectionWindow(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Vertical section")
-        self.setStyleSheet("background: white;")
+        self.setStyleSheet(styles.SECTION_WINDOW_QSS)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.resize(1100, 520)

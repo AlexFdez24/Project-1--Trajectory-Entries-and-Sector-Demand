@@ -1,3 +1,4 @@
+from src.gui import styles
 from collections import Counter
 from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
@@ -54,8 +55,8 @@ from src.services.analysis_features import (
     position_at, relevant_segments,
     segment_endpoints,
 )
-from src.map_switcher import SectorMapSwitcher
-from src.gui_analysis import (
+from .map_switcher import SectorMapSwitcher
+from .gui_analysis import (
     ConfigurationTimeline, FlightInspectorDialog, HotspotExplorerDialog,
 )
 from src.services.entry_exporter import export_entries_csv
@@ -248,15 +249,7 @@ class SectorMapView(QGraphicsView):
         self.empty_level_label = QLabel(self.viewport())
         self.empty_level_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_level_label.setStyleSheet(
-            "QLabel {"
-            " background-color: rgba(255, 255, 255, 220);"
-            " color: #334155;"
-            " border: 1px solid rgba(100, 116, 139, 150);"
-            " border-radius: 6px;"
-            " padding: 7px 12px;"
-            " font-size: 11px;"
-            " font-weight: 600;"
-            "}"
+            styles.EMPTY_FL_LABEL_QSS
         )
         self.empty_level_label.hide()
         self.track_items: list[QGraphicsItem] = []
@@ -1220,8 +1213,7 @@ class SectorInfoCard(QFrame):
     def _set_bar_color(self, color: str) -> None:
         # QProgressBar has native macOS styling unless explicitly overridden.
         self.utilization_bar.setStyleSheet(
-            "QProgressBar { background: #e9edf2; border: none; border-radius: 4px; }"
-            f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}"
+            styles.utilization_bar_qss(color)
         )
 
     def set_sector_data(
@@ -1643,7 +1635,7 @@ class MainWindow(QMainWindow):
         requirement.update()
         self.update_files_status()
     def load_default_files(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
+        data_dir = Path(__file__).resolve().parents[2] / "data"
         if not data_dir.exists():
             QMessageBox.warning(
                 self,
@@ -2505,40 +2497,7 @@ class MainWindow(QMainWindow):
         dialog.setObjectName("entryActionHelpDialog")
         dialog.setWindowTitle(title)
         dialog.setModal(True)
-        dialog.setStyleSheet("""
-            QDialog#entryActionHelpDialog {
-                background: #f4f7fb;
-            }
-            QLabel#actionHelpIcon {
-                color: #174ea6;
-                background: #e5efff;
-                border: 1px solid #c9dcf8;
-                border-radius: 13px;
-                font-size: 16px;
-                font-weight: 700;
-            }
-            QLabel#actionHelpTitle {
-                color: #17283c;
-                font-size: 18px;
-                font-weight: 700;
-            }
-            QLabel#actionHelpBody {
-                color: #243b53;
-                font-size: 13px;
-            }
-            QPushButton#actionHelpClose {
-                color: #ffffff;
-                background: #2563eb;
-                border: none;
-                border-radius: 7px;
-                padding: 8px 20px;
-                font-weight: 600;
-                min-width: 75px;
-            }
-            QPushButton#actionHelpClose:hover {
-                background: #1d4ed8;
-            }
-        """)
+        dialog.setStyleSheet(styles.ENTRY_HELP_DIALOG_QSS)
 
         content = QVBoxLayout(dialog)
         content.setContentsMargins(22, 20, 22, 18)
@@ -3321,403 +3280,5 @@ class MainWindow(QMainWindow):
 
     def apply_style(self) -> None:
         self.setStyleSheet(
-            """
-            QMainWindow {
-                background: #f4f5f7;
-            }
-            QWidget {
-                color: #111111;
-                font-size: 13px;
-            }
-            QLabel#title {
-                font-size: 28px;
-                font-weight: 700;
-            }
-            QLabel#subtitle,
-            QLabel#description,
-            QLabel#hint,
-            QLabel#status,
-            QLabel#fileDescription {
-                color: #5e6670;
-            }
-            QLabel#pageTitle {
-                font-size: 21px;
-                font-weight: 700;
-            }
-            QLabel#sectionTitle,
-            QLabel#selectedSector {
-                font-size: 16px;
-                font-weight: 700;
-            }
-            QFrame#sectorCard {
-                background-color: #ffffff;
-                border: 1px solid #dfe5ec;
-                border-radius: 13px;
-            }
-            QLabel#sectorCardEyebrow {
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 1px;
-                color: #718096;
-            }
-            QLabel#sectorCardName {
-                font-size: 17px;
-                font-weight: 700;
-                color: #172435;
-            }
-            QLabel#sectorCardLevel {
-                font-size: 11px;
-                font-weight: 700;
-                color: #174ea6;
-                background: #e7f0fb;
-                border-radius: 6px;
-                padding: 5px 9px;
-            }
-            QLabel#sectorCardCaption {
-                font-size: 11px;
-                color: #718096;
-            }
-            QLabel#sectorCardChartTitle {
-                font-size: 12px;
-                font-weight: 700;
-                color: #263648;
-                padding-top: 0px;
-                padding-bottom: 0px;
-            }
-            QLabel#sectorCardPeak {
-                font-size: 11px;
-                font-weight: 600;
-                color: #2563eb;
-                padding-top: 3px;
-            }
-            QLabel#sectorCardMetric {
-                font-size: 21px;
-                font-weight: 700;
-                color: #172435;
-            }
-            QLabel#sectorCardUtilTitle,
-            QLabel#sectorCardUtilValue {
-                font-size: 12px;
-                font-weight: 600;
-                color: #263648;
-            }
-            QFrame#sectorCardRule {
-                background: #e8edf3;
-                border: none;
-            }
-            QPushButton#sectorCardClose {
-                background: transparent;
-                border: none;
-                color: #677586;
-                border-radius: 5px;
-                font-size: 22px;
-                padding: 0px;
-            }
-            QPushButton#sectorCardClose:hover {
-                color: #172435;
-                background: #f1f5f9;
-            }
-            QPushButton#sectorCardDetails {
-                background: transparent;
-                border: none;
-                color: #174ea6;
-                border-radius: 5px;
-                font-size: 11px;
-                font-weight: 700;
-                padding: 4px 3px;
-                text-align: left;
-            }
-            QPushButton#sectorCardDetails:hover {
-                background: #edf4ff;
-            }
-            QLabel#fileType {
-                font-weight: 700;
-                min-width: 65px;
-            }
-            QLabel#fileProgress {
-                color: #4d5966;
-                font-weight: 600;
-            }
-            QLabel#requiredTag,
-            QLabel#optionalTag {
-                border-radius: 9px;
-                padding: 3px 8px;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            QLabel#requiredTag {
-                color: #205493;
-                background: #e8f0fb;
-            }
-            QLabel#optionalTag {
-                color: #5f6368;
-                background: #eceff1;
-            }
-            QLabel#acceptedTag {
-                color: #18794e;
-                background: #dff3e7;
-            }
-            QLabel#loadProgressLabel {
-                color: #5e6670;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QProgressBar#loadProgressBar {
-                color: #111111;
-                background: #e9edf2;
-                border: 1px solid #d3d9e0;
-                border-radius: 8px;
-                text-align: center;
-                font-size: 11px;
-                font-weight: 700;
-            }
-            QProgressBar#loadProgressBar::chunk {
-                background: #2563eb;
-                border-radius: 7px;
-            }
-            QProgressBar#entryProgressBar {
-                color: #174c80;
-                background: #edf4fc;
-                border: 1px solid #d3dce7;
-                border-radius: 8px;
-                text-align: center;
-                font-size: 11px;
-                font-weight: 700;
-            }
-            QProgressBar#entryProgressBar::chunk {
-                background: #93c5fd;
-                border-radius: 7px;
-            }
-            QLabel#timeLabel {
-                font-size: 15px;
-                font-weight: 700;
-                min-width: 48px;
-            }
-            QLabel#configurationChangesLabel {
-                color: #243b53;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QFrame#exportGroup {
-                background: #ffffff;
-                border: 1px solid #dbe4ef;
-                border-radius: 10px;
-            }
-            QLabel#exportParameters {
-                color: #405a77;
-                background: #eaf2fc;
-                border: 1px solid #d9e5f5;
-                border-radius: 7px;
-                padding: 11px 12px;
-                font-size: 12px;
-            }
-            QLabel#exportGroupTitle {
-                color: #17283c;
-                font-size: 16px;
-                font-weight: 700;
-            }
-            QLabel#exportGroupDescription,
-            QLabel#exportActionDescription {
-                color: #60748c;
-                font-size: 12px;
-            }
-            QLabel#exportActionTitle {
-                color: #17283c;
-                font-size: 13px;
-                font-weight: 700;
-            }
-            QFrame#topNav,
-            QFrame#panel,
-            QFrame#controls,
-            QFrame#mapPanel {
-                background: white;
-                border: 1px solid #d9dde2;
-                border-radius: 7px;
-            }
-            QPushButton#navButton {
-                color: #111111;
-                background: transparent;
-                border: none;
-                border-radius: 5px;
-                padding: 9px 18px;
-                font-weight: 600;
-            }
-            QPushButton#navButton:checked {
-                background: #e8eef8;
-                color: #174ea6;
-            }
-            QPushButton {
-                color: #111111;
-                background: #f8f9fa;
-                border: 1px solid #cbd1d8;
-                border-radius: 5px;
-                padding: 7px 12px;
-            }
-            QPushButton:hover {
-                background: #eef0f2;
-            }
-            QPushButton#primaryButton {
-                color: white;
-                background: #2563eb;
-                border: none;
-                padding: 10px 22px;
-                font-weight: 600;
-            }
-            QPushButton#primaryButton:hover {
-                background: #1d4ed8;
-            }
-            QPushButton#playButton {
-                color: white;
-                background: #2563eb;
-                border: none;
-                padding: 7px 15px;
-                font-weight: 600;
-            }
-            QPushButton#playButton:hover {
-                background: #1d4ed8;
-            }
-            QPushButton#playButton:disabled {
-                background: #aeb8ca;
-                color: #ffffff;
-            }
-            QPushButton#entryInfoButton {
-                color: #174ea6;
-                background: #eaf2ff;
-                border: 1px solid #b8d0ee;
-                border-radius: 14px;
-                padding: 0;
-                font-size: 14px;
-                font-weight: 700;
-            }
-            QPushButton#entryInfoButton:hover {
-                background: #d8e9ff;
-                border-color: #8db5e8;
-            }
-            QPushButton#browseButton {
-                min-width: 80px;
-            }
-            QPushButton#mapButton {
-                padding: 5px 10px;
-                min-width: 45px;
-            }
-            QPushButton#zoomButton {
-                color: #111111;
-                background: white;
-                border: 1px solid #cbd1d8;
-                border-radius: 5px;
-                padding: 0;
-                font-size: 18px;
-                font-weight: 600;
-            }
-            QPushButton#zoomButton:hover {
-                background: #eef2f5;
-            }
-            QLabel#mapLevelTag {
-                color: #174ea6;
-                background: #e7f0fb;
-                border-radius: 8px;
-                padding: 4px 9px;
-                font-weight: 700;
-            }
-            QLabel#activeLegend {
-                color: #8db7d6;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            QLabel#selectedLegend {
-                /* Blue represents sectors using less than 80% of capacity. */
-                color: #2563eb;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            QLabel#warningLegend {
-                color: #e67e00;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            QLabel#overloadedLegend {
-                color: #b91c1c;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            QGraphicsView#sectorMapView {
-                background: #b8c8b0;
-                border: 1px solid #d4dae1;
-                border-radius: 6px;
-            }
-            QLineEdit,
-            QComboBox,
-            QDateEdit,
-            QSpinBox {
-                color: #111111;
-                background: white;
-                border: 1px solid #cbd1d8;
-                border-radius: 5px;
-                padding: 7px;
-            }
-            QComboBox {
-                padding-right: 30px;
-            }
-            QComboBox QAbstractItemView {
-                color: #111111;
-                background: white;
-                border: 1px solid #cbd1d8;
-                selection-background-color: #e8eef8;
-                selection-color: #111111;
-                outline: 0;
-                padding: 4px;
-            }
-            QComboBox QAbstractItemView::item {
-                min-height: 28px;
-                padding: 4px 8px;
-            }
-            QLineEdit:read-only {
-                background: #fafafa;
-            }
-            QSplitter::handle {
-                background: #eef1f5;
-            }
-            QSplitter::handle:hover {
-                background: #cbd5e1;
-            }
-            QTableWidget {
-                color: #111111;
-                background: white;
-                border: 1px solid #cbd1d8;
-                gridline-color: #edf0f2;
-                selection-background-color: #e8eef8;
-            }
-            QTableWidget::item {
-                background: white;
-            }
-            QTableWidget::item:selected {
-                background: #e8eef8;
-            }
-            QHeaderView::section {
-                color: #111111;
-                background: #f1f3f5;
-                border: none;
-                border-bottom: 1px solid #d9dde2;
-                padding: 7px;
-                font-weight: 600;
-            }
-            QLabel#mapPlaceholder {
-                color: #6b7280;
-                background: #eef1f3;
-                border: 1px dashed #c1c7cd;
-                border-radius: 6px;
-                font-size: 15px;
-            }
-            QSlider::groove:horizontal {
-                height: 5px;
-                background: #d7dce1;
-                border-radius: 2px;
-            }
-            QSlider::handle:horizontal {
-                width: 15px;
-                margin: -5px 0;
-                background: #4b5563;
-                border-radius: 7px;
-            }
-            """
+            styles.MAIN_WINDOW_QSS
         )

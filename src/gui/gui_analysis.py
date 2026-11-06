@@ -1,6 +1,8 @@
 """Optional investigation dialogs and COS change marker for the PySide6 GUI."""
 from __future__ import annotations
 
+from src.gui import styles
+
 from collections import defaultdict
 from datetime import datetime
 
@@ -127,86 +129,12 @@ class HotspotExplorerDialog(QDialog):
 
     hotspot_selected = Signal(str, object)
 
-    STYLE = """
-        QDialog#hotspotExplorerDialog {
-            background-color: #f4f7fb;
-            color: #17283c;
-        }
-        QDialog#hotspotExplorerDialog QLabel {
-            background: transparent;
-            color: #243b53;
-            font-size: 13px;
-        }
-        QDialog#hotspotExplorerDialog QLabel#hotspotTitle {
-            color: #14253d;
-            font-size: 23px;
-            font-weight: 700;
-        }
-        QDialog#hotspotExplorerDialog QLabel#hotspotSubtitle {
-            color: #50647b;
-            font-size: 13px;
-        }
-        QTableWidget#hotspotTable {
-            background-color: #ffffff;
-            alternate-background-color: #f5f8fc;
-            color: #17283c;
-            gridline-color: #e1e8f1;
-            border: 1px solid #d6e1ed;
-            border-radius: 8px;
-            selection-background-color: #dbeafe;
-            font-size: 13px;
-        }
-        QTableWidget#hotspotTable::item {
-            padding: 7px 6px;
-        }
-        QTableWidget#hotspotTable::item:selected {
-            background-color: #dbeafe;
-        }
-        QTableWidget#hotspotTable QHeaderView::section {
-            background-color: #e9f0f9;
-            color: #223b57;
-            border: none;
-            border-right: 1px solid #d7e2ed;
-            border-bottom: 1px solid #d7e2ed;
-            padding: 9px 8px;
-            font-size: 13px;
-            font-weight: 700;
-        }
-        QPushButton#hotspotJump, QPushButton#hotspotClose {
-            min-height: 27px;
-            padding: 8px 17px;
-            font-size: 13px;
-            font-weight: 700;
-            border-radius: 7px;
-        }
-        QPushButton#hotspotJump {
-            background-color: #2563eb;
-            color: #ffffff;
-            border: 1px solid #2563eb;
-        }
-        QPushButton#hotspotJump:hover {
-            background-color: #1d4ed8;
-        }
-        QPushButton#hotspotJump:disabled {
-            background-color: #dce6f2;
-            color: #6e7f92;
-            border-color: #dce6f2;
-        }
-        QPushButton#hotspotClose {
-            background-color: #ffffff;
-            color: #1e4a7e;
-            border: 1px solid #bfcfe1;
-        }
-        QPushButton#hotspotClose:hover {
-            background-color: #eaf2fc;
-        }
-    """
 
     def __init__(self, hotspots: list[Hotspot], parent=None):
         super().__init__(parent)
         self.hotspots = hotspots
         self.setObjectName("hotspotExplorerDialog")
-        self.setStyleSheet(self.STYLE)
+        self.setStyleSheet(styles.HOTSPOT_DIALOG_QSS)
         self.setWindowTitle("Traffic Hotspot Explorer")
         self.resize(960, 640)
 
@@ -336,113 +264,6 @@ class FlightInspectorDialog(QDialog):
     retain a dark native background in Dark Mode.
     """
 
-    STYLE = """
-        QDialog#flightInspectorDialog {
-            background-color: #f4f7fb;
-            color: #17283c;
-        }
-        QDialog#flightInspectorDialog QLabel {
-            background: transparent;
-            color: #17283c;
-            font-size: 13px;
-        }
-        QLabel#inspectorEyebrow {
-            color: #65758b;
-            font-size: 11px;
-            font-weight: 700;
-        }
-        QLabel#inspectorTitle {
-            color: #14253d;
-            font-size: 23px;
-            font-weight: 700;
-        }
-        QLabel#inspectorSubtitle {
-            color: #51637a;
-            font-size: 13px;
-        }
-        QFrame#inspectorStat {
-            background-color: #ffffff;
-            border: 1px solid #dce5f0;
-            border-radius: 10px;
-        }
-        QLabel#inspectorStatLabel {
-            color: #61748a;
-            font-size: 11px;
-            font-weight: 700;
-        }
-        QLabel#inspectorStatValue {
-            color: #162d49;
-            font-size: 18px;
-            font-weight: 400;
-        }
-        QFrame#inspectorMeta {
-            background: #e7eef8;
-            border: 1px solid #d3e0f0;
-            border-radius: 8px;
-        }
-        QLabel#inspectorMetaText {
-            color: #243c59;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        QFrame#inspectorReason {
-            background-color: #fff8ec;
-            border: 1px solid #f2d9ae;
-            border-radius: 8px;
-        }
-        QLabel#inspectorReasonLabel {
-            color: #7c4515;
-            font-weight: 700;
-            font-size: 12px;
-        }
-        QLabel#inspectorReasonDetail {
-            color: #563c28;
-            font-size: 12px;
-        }
-        QFrame#inspectorMapCard {
-            background-color: #ffffff;
-            border: 1px solid #dce5f0;
-            border-radius: 10px;
-        }
-        QLabel#inspectorMapTitle {
-            color: #243c59;
-            font-size: 14px;
-            font-weight: 700;
-        }
-        QLabel#inspectorLegendText {
-            color: #43566c;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        QGraphicsView#inspectorMap {
-            background: #e6edf4;
-            border: 1px solid #dce5f0;
-            border-radius: 6px;
-        }
-        QPushButton#inspectorFit, QPushButton#inspectorClose {
-            min-height: 24px;
-            padding: 8px 18px;
-            font-size: 13px;
-            font-weight: 700;
-            border-radius: 7px;
-        }
-        QPushButton#inspectorFit {
-            color: #1e4a7e;
-            background: #ffffff;
-            border: 1px solid #bfcfe1;
-        }
-        QPushButton#inspectorFit:hover {
-            background: #eef5ff;
-        }
-        QPushButton#inspectorClose {
-            color: white;
-            background: #2563eb;
-            border: 1px solid #2563eb;
-        }
-        QPushButton#inspectorClose:hover {
-            background: #1d4ed8;
-        }
-    """
 
     @staticmethod
     def _label(text: str, object_name: str) -> QLabel:
@@ -497,8 +318,7 @@ class FlightInspectorDialog(QDialog):
         marker = QFrame()
         marker.setFixedSize(11, 11)
         marker.setStyleSheet(
-            f"background-color: {colour}; border: 1px solid #ffffff; "
-            f"border-radius: {5 if shape == 'circle' else 1}px;"
+            styles.hotspot_marker_qss(colour, shape)
         )
         row.addWidget(marker)
         row.addWidget(cls._label(label, "inspectorLegendText"))
@@ -522,7 +342,7 @@ class FlightInspectorDialog(QDialog):
             )
         self.setWindowTitle(f"Flight Inspector · {flight_id}")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(self.STYLE)
+        self.setStyleSheet(styles.FLIGHT_INSPECTOR_DIALOG_QSS)
         self.resize(1080, 790)
         self.setMinimumSize(840, 620)
 

@@ -1,3 +1,10 @@
+from src.gui import styles
+from .styles import (
+    _Style, STATUS_STYLES, SELECTED_STYLES, CONTEXT_STYLE, UNSELECTED_FADE,
+    LEVEL_PLANE_COLOR, FOOTPRINT_COLOR, GRATICULE_COLOR, TRAFFIC_COLOR,
+    TRAIL_COLOR, FLIGHT_PATH_COLOR, FLIGHT_INSIDE_COLOR, ENTRY_COLOR, EXIT_COLOR,
+    BACKGROUND_COLOR, GROUND_COLOR,
+)
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from math import radians, tan
@@ -36,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 from shapely.ops import polylabel, unary_union
 
-from src.section_view import (
+from .section_view import (
     SECTION_COLOR,
     GripSplitter,
     SectionData,
@@ -163,8 +170,6 @@ WIDE_TILE_MAX_PIXELS = 3072
 UNLIMITED_LEVEL = 999
 DISPLAY_CEILING = 660
 
-BACKGROUND_COLOR = "#e9eef3"
-GROUND_COLOR = "#dfe5da"
 DEFAULT_VERTICAL_SCALE = 10
 # Detailed tiles cover the sectors plus GROUND_MARGIN; below them a wide, coarser layer
 # (WIDE_GROUND_MARGIN times the sector area on each side) shows the surroundings like the 2D map.
@@ -181,40 +186,6 @@ TRAIL_SECONDS = 180.0
 SCENE_HINT = "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
 
 
-@dataclass(frozen=True)
-class _Style:
-    fill: str
-    fill_alpha: float
-    edge: str
-    edge_alpha: float
-    edge_width: float
-    text: str
-
-
-# Same palette as the 2D map: blue = active, orange = 80-100 % capacity, red = overloaded.
-STATUS_STYLES = {
-    None: _Style("#8db7d6", 0.22, "#365b78", 0.80, 1.1, "#17324a"),
-    "warning": _Style("#f59e0b", 0.26, "#b45309", 0.85, 1.2, "#9a4a00"),
-    "overloaded": _Style("#dc2626", 0.28, "#991b1b", 0.90, 1.2, "#991b1b"),
-}
-SELECTED_STYLES = {
-    None: _Style("#6fa9d2", 0.34, "#2563eb", 1.0, 2.6, "#063f78"),
-    "warning": _Style("#f59e0b", 0.36, "#ea8a00", 1.0, 2.6, "#9a4a00"),
-    "overloaded": _Style("#dc2626", 0.38, "#b91c1c", 1.0, 2.6, "#991b1b"),
-}
-CONTEXT_STYLE = _Style("#94a3b8", 0.06, "#64748b", 0.32, 1.0, "#475569")
-# While a sector is selected the other coloured sectors fade, keeping their status colour.
-UNSELECTED_FADE = 0.55
-
-LEVEL_PLANE_COLOR = "#0284c7"
-FOOTPRINT_COLOR = "#1e3a5f"
-GRATICULE_COLOR = "#64748b"
-TRAFFIC_COLOR = "#1f2937"
-TRAIL_COLOR = "#475569"
-FLIGHT_PATH_COLOR = "#475569"
-FLIGHT_INSIDE_COLOR = "#7c3aed"
-ENTRY_COLOR = "#16a34a"
-EXIT_COLOR = "#dc2626"
 
 
 def display_top(bottom_level: float, top_level: float) -> float:
@@ -648,47 +619,14 @@ class SectorMap3DView(QWidget):
         # Explicit colors for this popup only: no dark/system palette bleed-through.
         # QWidgetAction embeds it in a QMenu, which may otherwise be dark on macOS.
         self.options_panel.setStyleSheet(
-            """
-            QWidget#viewOptionsPanel {
-                background-color: #ffffff;
-                color: #1f2937;
-            }
-            QWidget#viewOptionsPanel QLabel,
-            QWidget#viewOptionsPanel QCheckBox {
-                color: #1f2937;
-                background-color: transparent;
-            }
-            QWidget#viewOptionsPanel QLabel#hint {
-                color: #64748b;
-            }
-            QWidget#viewOptionsPanel QSpinBox {
-                color: #1f2937;
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 5px;
-                padding: 4px 6px;
-            }
-            QWidget#viewOptionsPanel QPushButton#mapButton {
-                color: #1f2937;
-                background-color: #f8fafc;
-                border: 1px solid #cbd5e1;
-                border-radius: 5px;
-                padding: 5px 10px;
-            }
-            QWidget#viewOptionsPanel QPushButton#mapButton:hover {
-                background-color: #eff6ff;
-            }
-            QWidget#viewOptionsPanel QPushButton#mapButton:pressed {
-                background-color: #dbeafe;
-            }
-            """
+            styles.THREED_OPTIONS_PANEL_QSS
         )
         self.options_panel.setMinimumWidth(260)
         options_layout = QVBoxLayout(self.options_panel)
         options_layout.setContentsMargins(14, 12, 14, 12)
         options_layout.setSpacing(7)
         layers_title = QLabel("Layers")
-        layers_title.setStyleSheet("font-weight: 600; color: #334155;")
+        layers_title.setStyleSheet(styles.OPTIONS_GROUP_TITLE_QSS)
         options_layout.addWidget(layers_title)
         self.all_levels_input = LightOptionsCheckBox("All levels")
         self.all_levels_input.setChecked(True)
@@ -744,7 +682,7 @@ class SectorMap3DView(QWidget):
         options_layout.addSpacing(5)
 
         views_title = QLabel("View")
-        views_title.setStyleSheet("font-weight: 600; color: #334155;")
+        views_title.setStyleSheet(styles.OPTIONS_GROUP_TITLE_QSS)
         options_layout.addWidget(views_title)
         view_buttons = QHBoxLayout()
         view_buttons.setSpacing(6)
@@ -765,8 +703,7 @@ class SectorMap3DView(QWidget):
         )
         self.section_button.toggled.connect(self.section_mode_toggled)
         self.section_button.setStyleSheet(
-            f"QPushButton#mapButton:checked {{ background: #ffedd5; color: #9a3412;"
-            f" border: 1px solid {SECTION_COLOR}; }}"
+            styles.SECTION_BUTTON_CHECKED_QSS
         )
         for button in (self.section_button, self.top_view_button, self.tilted_view_button):
             view_buttons.addWidget(button)
@@ -1741,7 +1678,7 @@ class SectorMap3DView(QWidget):
                 if self.state.section_start is None
                 else "Section: click point B on the ground  (press Section again to cancel)"
             )
-            self.footer_hint.setStyleSheet(f"color: {SECTION_COLOR}; font-weight: 700;")
+            self.footer_hint.setStyleSheet(styles.SECTION_FOOTER_HINT_QSS)
             self.footer_hint.show()
         else:
             self.footer_hint.clear()
