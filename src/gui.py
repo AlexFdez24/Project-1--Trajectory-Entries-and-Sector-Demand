@@ -1422,9 +1422,9 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        # Keep the navigation flush with the top of the client area. The space
-        # previously reserved above it is now available to the Overview map.
-        layout.setContentsMargins(28, 0, 28, 26)
+        # Balance the outer vertical padding: keep the same overall space
+        # while leaving equal breathing room above and below the panels.
+        layout.setContentsMargins(28, 13, 28, 13)
         layout.setSpacing(0)
         layout.addWidget(self.create_top_nav())
         layout.addSpacing(16)
@@ -2965,15 +2965,27 @@ class MainWindow(QMainWindow):
             return
         viewport = self.sector_map.viewport()
         margin = 14
-        x = max(0, viewport.width() - self.sector_card.width() - margin)
-        y = max(0, viewport.height() - self.sector_card.height() - margin)
-        # Keep the compact card fully inside the map viewport.
-        max_height = max(180, viewport.height() - 2 * margin)
+        left, top = 0, 0
+        width, height = viewport.width(), viewport.height()
+        if self.sector_map.is_3d():
+            # The 3D widget includes a footer underneath its OpenGL canvas.
+            # Anchor the card to the actual canvas, not to that footer: this
+            # prevents the card from extending below the visible map area.
+            canvas = self.sector_map.map_3d.canvas
+            if canvas.isVisible():
+                origin = canvas.mapTo(viewport, QPoint(0, 0))
+                left, top = origin.x(), origin.y()
+                width, height = canvas.width(), canvas.height()
+
+        # Keep the card inside the map itself, with the same inset in 2D/3D.
+        max_height = max(180, height - 2 * margin)
         if self.sector_card.height() > max_height:
             self.sector_card.setMaximumHeight(max_height)
             self.sector_card.adjustSize()
-        x = max(0, min(x, viewport.width() - self.sector_card.width()))
-        y = max(0, min(y, viewport.height() - self.sector_card.height()))
+        x = max(left, left + width - self.sector_card.width() - margin)
+        y = max(top, top + height - self.sector_card.height() - margin)
+        x = min(x, left + width - self.sector_card.width())
+        y = min(y, top + height - self.sector_card.height())
         self.sector_card.move(x, y)
         self.sector_card.raise_()
 

@@ -187,5 +187,8 @@ cython_debug/
 entries*.csv
 entry_results*.csv
 
+# Generated demand CSV exports
+demand_*.csv
+
 # Otros
 output/

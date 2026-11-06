@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from math import radians, tan
@@ -17,6 +15,7 @@ from PySide6.QtGui import (
     QImage,
     QMatrix4x4,
     QPainter,
+    QPainterPath,
     QPen,
     QVector3D,
     QVector4D,
@@ -29,6 +28,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSpinBox,
+    QStyle,
+    QStyleOptionButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -60,6 +61,47 @@ from src.services.scene_3d import (
     prism_mesh,
     stack_layers,
 )
+
+class LightOptionsCheckBox(QCheckBox):
+    """Keep the menu's checkbox indicators legible in dark OS themes.
+
+    macOS may retain a dark native indicator when just the surrounding menu
+    palette is forced light. Paint the indicator ourselves while leaving Qt in
+    charge of the label, focus, tooltips and check/toggle behavior.
+    """
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        indicator = self.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxIndicator, option, self
+        )
+        if indicator.isEmpty():
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(indicator).adjusted(1.0, 1.0, -1.0, -1.0)
+        checked = self.isChecked()
+        painter.setBrush(QColor('#2563eb' if checked else '#ffffff'))
+        painter.setPen(QPen(QColor('#2563eb' if checked else '#94a3b8'), 1.3))
+        painter.drawRoundedRect(box, 3.5, 3.5)
+
+        if checked:
+            painter.setPen(QPen(
+                QColor('#ffffff'), 2.2,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            ))
+            tick = QPainterPath()
+            tick.moveTo(box.left() + box.width() * 0.23, box.top() + box.height() * 0.52)
+            tick.lineTo(box.left() + box.width() * 0.43, box.top() + box.height() * 0.72)
+            tick.lineTo(box.left() + box.width() * 0.79, box.top() + box.height() * 0.29)
+            painter.drawPath(tick)
+        painter.end()
+
 
 # ===============================================================================================
 # Module: gui_3d
@@ -542,6 +584,11 @@ class SectorMap3DView(QWidget):
         self.traffic: TrafficIndex | None = None
         self.scene_bounds: tuple[float, float, float, float] | None = None
         self.fitted_bounds: tuple[float, float, float, float] | None = None
+        self.reserved_right_px = 0
+        self._card_camera_pending = False
+        self._card_camera_timer = QTimer(self)
+        self._card_camera_timer.setSingleShot(True)
+        self._card_camera_timer.timeout.connect(self._fit_card_after_layout)
         self.max_level = 0.0
         self.dirty: set[str] = set()
         self.hover_position: QPointF | None = None
@@ -593,31 +640,79 @@ class SectorMap3DView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(10)
-        self.all_levels_input = QCheckBox("All levels")
+        # The 3D controls live in a popup anchored beside the 2D/3D switch,
+        # rather than taking up a second toolbar row above the map.
+        # SectorMapSwitcher installs this panel in its 3D options menu.
+        self.options_panel = QWidget()
+        self.options_panel.setObjectName("viewOptionsPanel")
+        # Explicit colors for this popup only: no dark/system palette bleed-through.
+        # QWidgetAction embeds it in a QMenu, which may otherwise be dark on macOS.
+        self.options_panel.setStyleSheet(
+            """
+            QWidget#viewOptionsPanel {
+                background-color: #ffffff;
+                color: #1f2937;
+            }
+            QWidget#viewOptionsPanel QLabel,
+            QWidget#viewOptionsPanel QCheckBox {
+                color: #1f2937;
+                background-color: transparent;
+            }
+            QWidget#viewOptionsPanel QLabel#hint {
+                color: #64748b;
+            }
+            QWidget#viewOptionsPanel QSpinBox {
+                color: #1f2937;
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 4px 6px;
+            }
+            QWidget#viewOptionsPanel QPushButton#mapButton {
+                color: #1f2937;
+                background-color: #f8fafc;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                padding: 5px 10px;
+            }
+            QWidget#viewOptionsPanel QPushButton#mapButton:hover {
+                background-color: #eff6ff;
+            }
+            QWidget#viewOptionsPanel QPushButton#mapButton:pressed {
+                background-color: #dbeafe;
+            }
+            """
+        )
+        self.options_panel.setMinimumWidth(260)
+        options_layout = QVBoxLayout(self.options_panel)
+        options_layout.setContentsMargins(14, 12, 14, 12)
+        options_layout.setSpacing(7)
+        layers_title = QLabel("Layers")
+        layers_title.setStyleSheet("font-weight: 600; color: #334155;")
+        options_layout.addWidget(layers_title)
+        self.all_levels_input = LightOptionsCheckBox("All levels")
         self.all_levels_input.setChecked(True)
         self.all_levels_input.setToolTip(
             "Also draw, in grey, the active sectors that do not reach the selected flight level."
         )
-        self.level_plane_input = QCheckBox("FL plane")
+        self.level_plane_input = LightOptionsCheckBox("FL plane")
         self.level_plane_input.setChecked(True)
         self.level_plane_input.setToolTip("Show the selected flight level and the sector cut at it.")
-        self.terrain_input = QCheckBox("Terrain")
+        self.terrain_input = LightOptionsCheckBox("Terrain")
         self.terrain_input.setChecked(True)
         self.terrain_input.setToolTip("Physical map tiles on the ground (needs internet).")
-        self.traffic_input = QCheckBox("Traffic")
+        self.traffic_input = LightOptionsCheckBox("Traffic")
         self.traffic_input.setChecked(True)
         self.traffic_input.setToolTip(
             "Aircraft positions (SO6) at the start of the window.\n"
             "During Play they move continuously between time steps."
         )
-        self.trails_input = QCheckBox("Trails")
+        self.trails_input = LightOptionsCheckBox("Trails")
         self.trails_input.setChecked(True)
         self.trails_input.setToolTip(
             f"Short line behind each aircraft: where it was in the last {TRAIL_SECONDS / 60:.0f} minutes."
         )
-        self.flights_input = QCheckBox("Sector flights")
+        self.flights_input = LightOptionsCheckBox("Sector flights")
         self.flights_input.setChecked(True)
         self.flights_input.setToolTip(
             "Trajectories of the flights entering the selected sector in the window,\n"
@@ -632,28 +727,35 @@ class SectorMap3DView(QWidget):
             (self.flights_input, "flights"),
         ):
             checkbox.toggled.connect(lambda _checked, f=flag: self.mark_dirty(f))
-            toolbar.addWidget(checkbox)
-        toolbar.addSpacing(6)
-        toolbar.addWidget(QLabel("Vertical ×"))
+            options_layout.addWidget(checkbox)
+
+        options_layout.addSpacing(4)
+        vertical_row = QHBoxLayout()
+        vertical_row.setSpacing(10)
+        vertical_row.addWidget(QLabel("Vertical ×"))
         self.vertical_scale_input = QSpinBox()
         self.vertical_scale_input.setRange(1, 60)
         self.vertical_scale_input.setValue(DEFAULT_VERTICAL_SCALE)
         self.vertical_scale_input.setToolTip("Vertical exaggeration of the flight levels.")
         self.vertical_scale_input.valueChanged.connect(lambda _value: self.mark_dirty("scale"))
-        toolbar.addWidget(self.vertical_scale_input)
-        # Variable text: takes the free space and is cut with "…" rather than widening the window.
-        self.scene_status = ElidedLabel("")
-        self.scene_status.setObjectName("hint")
-        self.scene_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        toolbar.addWidget(self.scene_status, 1)
-        top_view_button = QPushButton("Top")
-        top_view_button.setObjectName("mapButton")
-        top_view_button.setToolTip("Look straight down, north up.")
-        top_view_button.clicked.connect(lambda: self.set_view_angle(90.0))
-        tilted_view_button = QPushButton("Tilted")
-        tilted_view_button.setObjectName("mapButton")
-        tilted_view_button.setToolTip("Oblique view from the south.")
-        tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
+        vertical_row.addWidget(self.vertical_scale_input)
+        vertical_row.addStretch()
+        options_layout.addLayout(vertical_row)
+        options_layout.addSpacing(5)
+
+        views_title = QLabel("View")
+        views_title.setStyleSheet("font-weight: 600; color: #334155;")
+        options_layout.addWidget(views_title)
+        view_buttons = QHBoxLayout()
+        view_buttons.setSpacing(6)
+        self.top_view_button = QPushButton("Top")
+        self.top_view_button.setObjectName("mapButton")
+        self.top_view_button.setToolTip("Look straight down, north up.")
+        self.top_view_button.clicked.connect(lambda: self.set_view_angle(90.0))
+        self.tilted_view_button = QPushButton("Tilted")
+        self.tilted_view_button.setObjectName("mapButton")
+        self.tilted_view_button.setToolTip("Oblique view from the south.")
+        self.tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
         self.section_button = QPushButton("Section")
         self.section_button.setObjectName("mapButton")
         self.section_button.setCheckable(True)
@@ -666,10 +768,16 @@ class SectorMap3DView(QWidget):
             f"QPushButton#mapButton:checked {{ background: #ffedd5; color: #9a3412;"
             f" border: 1px solid {SECTION_COLOR}; }}"
         )
-        toolbar.addWidget(self.section_button)
-        toolbar.addWidget(top_view_button)
-        toolbar.addWidget(tilted_view_button)
-        layout.addLayout(toolbar)
+        for button in (self.section_button, self.top_view_button, self.tilted_view_button):
+            view_buttons.addWidget(button)
+        options_layout.addLayout(view_buttons)
+        options_layout.addSpacing(3)
+        # Preserve the live aircraft/flight count in the options popup.
+        self.scene_status = ElidedLabel("")
+        self.scene_status.setObjectName("hint")
+        self.scene_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.scene_status.setToolTip("Traffic and selected-sector flight counts")
+        options_layout.addWidget(self.scene_status)
 
         self.canvas = _SceneCanvas(self)
         self.canvas.setMinimumHeight(110)
@@ -693,10 +801,13 @@ class SectorMap3DView(QWidget):
         layout.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
-        self.footer_hint = ElidedLabel(SCENE_HINT)
+        # Hide the permanent mouse-navigation hint to keep the map footer clean.
+        # Section-mode instructions still appear here while drawing A/B.
+        self.footer_hint = ElidedLabel("")
         self.footer_hint.setObjectName("hint")
         self.footer_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         footer.addWidget(self.footer_hint, 1)
+        self.footer_hint.hide()
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
@@ -854,6 +965,29 @@ class SectorMap3DView(QWidget):
     def fit_to_sectors(self) -> None:
         self.fit_camera(elevation=35.0)
 
+    def set_card_reserved_space(self, pixels: int) -> None:
+        """Keep sector volumes left of the floating information card.
+
+        The GL models, map tiles and click targets remain in scene coordinates;
+        only the camera is reframed. The card itself stays in the same place.
+        """
+        pixels = max(0, int(pixels))
+        if pixels == self.reserved_right_px:
+            return
+        self.reserved_right_px = pixels
+        self._card_camera_pending = True
+        # Switching pages may not have laid out the OpenGL canvas yet.
+        # Reframe on the next GUI tick using its final viewport dimensions.
+        self._card_camera_timer.start(0)
+
+    def _fit_card_after_layout(self) -> None:
+        if self.isVisible() and self.canvas.width() > 10 and self.canvas.height() > 10:
+            self.fit_camera(
+                elevation=float(self.canvas.opts["elevation"]),
+                azimuth=float(self.canvas.opts["azimuth"]),
+            )
+            self._card_camera_pending = False
+
     def zoom_in(self) -> None:
         self.canvas.opts["distance"] /= 1.18
         self.canvas.update()
@@ -877,6 +1011,15 @@ class SectorMap3DView(QWidget):
         super().showEvent(event)
         if self.dirty:
             self.update_timer.start()
+        # If the card was closed while 3D was hidden, restore its full
+        # viewport here rather than keeping the old shifted camera.
+        if self._card_camera_pending:
+            self._card_camera_timer.start(0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.reserved_right_px:
+            self._card_camera_timer.start(0)
 
     def apply_updates(self) -> None:
         if not self.isVisible() or not self.dirty:
@@ -1296,7 +1439,7 @@ class SectorMap3DView(QWidget):
             self.scale_item(items.mesh_item)
             self.scale_item(items.edge_item)
 
-    def fit_camera(self, elevation: float) -> None:
+    def fit_camera(self, elevation: float, azimuth: float = -90.0) -> None:
         bounds = self.fitted_bounds or self.scene_bounds
         if bounds is None or self.projection is None:
             return
@@ -1312,8 +1455,118 @@ class SectorMap3DView(QWidget):
             pos=QVector3D((min_x + max_x) / 2, (min_y + max_y) / 2, z_middle),
             distance=distance,
             elevation=elevation,
-            azimuth=-90.0,
+            azimuth=azimuth,
         )
+        if self.reserved_right_px:
+            self._keep_3d_sectors_clear_of_card()
+
+    def _sector_screen_bounds(self) -> tuple[float, float, float, float] | None:
+        """Projected bounding box of primary-sector volumes in canvas pixels."""
+        bounds = self.fitted_bounds or self.scene_bounds
+        if bounds is None or self.projection is None:
+            return None
+        min_x, min_y, max_x, max_y = bounds
+        # The sector meshes are vertically exaggerated by vertical_scale().
+        z_top = float(self.projection.z(self.max_level)) * self.vertical_scale()
+        matrix = view_projection(self.canvas)
+        xs, ys = [], []
+        for x in (min_x, max_x):
+            for y in (min_y, max_y):
+                for z in (0.0, z_top):
+                    clip = matrix.map(QVector4D(x, y, z, 1.0))
+                    if clip.w() <= 1e-6:
+                        return None
+                    xs.append((1.0 + clip.x() / clip.w()) * self.canvas.width() / 2)
+                    ys.append((1.0 - clip.y() / clip.w()) * self.canvas.height() / 2)
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def _keep_3d_sectors_clear_of_card(self) -> None:
+        """Fill the unobstructed part of the 3D canvas without covering the card.
+
+        A lateral pan alone leaves the sector footprints too small: the normal
+        Fit is calculated for the *whole* canvas, but the card uses its right
+        side. Instead fit the projected primary-sector volumes into the free
+        rectangle, both zooming in when there is spare room and zooming out
+        when needed. Camera-only changes preserve meshes and click targets.
+        """
+        canvas_width = self.canvas.width()
+        canvas_height = self.canvas.height()
+        reserved = min(self.reserved_right_px, max(0, canvas_width - 160))
+        safe_width = canvas_width - reserved
+        margin = 25.0  # leave sector labels clear of the card and edges
+        fit_width = safe_width - 2.0 * margin
+        fit_height = canvas_height - 2.0 * margin
+        if fit_width <= 0 or fit_height <= 0:
+            return
+
+        target_x = safe_width / 2.0
+        target_y = canvas_height / 2.0
+        fov = radians(float(self.canvas.opts["fov"]))
+
+        # The bounds are measured in the *actual* 3D camera projection, so
+        # elevation, vertical exaggeration and perspective all count.
+        for _ in range(12):
+            box = self._sector_screen_bounds()
+            if box is None:
+                # Only needed if some of the projected 3D corners are behind
+                # the camera (extreme zoom or a steep user-selected angle).
+                self.canvas.setCameraPosition(
+                    distance=float(self.canvas.opts["distance"]) * 1.45
+                )
+                continue
+
+            left, top, right, bottom = box
+            width = max(1.0, right - left)
+            height = max(1.0, bottom - top)
+            scale = max(width / fit_width, height / fit_height)
+
+            # scale < 1 means the sector group is smaller than the available
+            # space. Enlarge it; the previous algorithm only ever zoomed out.
+            if scale < 0.965 or scale > 1.005:
+                factor = min(1.6, max(0.72, scale * 1.025))
+                self.canvas.setCameraPosition(
+                    distance=float(self.canvas.opts["distance"]) * factor
+                )
+
+            # Shift to the centre of the *free* area, not the whole viewport.
+            # Use the inverse view matrix so this also works at tilted angles.
+            projected = self._sector_screen_bounds()
+            if projected is None:
+                continue
+            x0, y0, x1, y1 = projected
+            dx = (x0 + x1) / 2.0 - target_x
+            dy = (y0 + y1) / 2.0 - target_y
+            if abs(dx) > 1.0 or abs(dy) > 1.0:
+                inverse, valid = self.canvas.viewMatrix().inverted()
+                if valid:
+                    distance = float(self.canvas.opts["distance"])
+                    world_per_pixel = 2.0 * distance * tan(fov / 2.0) / canvas_width
+                    right_vector = inverse.mapVector(QVector3D(1, 0, 0)).normalized()
+                    down_vector = inverse.mapVector(QVector3D(0, -1, 0)).normalized()
+                    centre = self.canvas.opts["center"]
+                    self.canvas.setCameraPosition(
+                        pos=centre + (right_vector * dx + down_vector * dy) * world_per_pixel
+                    )
+
+            if 0.965 <= scale <= 1.005 and abs(dx) <= 1.0 and abs(dy) <= 1.0:
+                break
+
+        # Allow a final small zoom-out if perspective makes any corner poke
+        # through the reserved rectangle after the centring adjustment.
+        final_box = self._sector_screen_bounds()
+        if final_box is not None:
+            left, top, right, bottom = final_box
+            if (left < margin - 1 or right > safe_width - margin + 1
+                    or top < margin - 1 or bottom > canvas_height - margin + 1):
+                overflow = max(
+                    (right - left) / fit_width,
+                    (bottom - top) / fit_height,
+                    1.0,
+                )
+                if overflow > 1.0:
+                    self.canvas.setCameraPosition(
+                        distance=float(self.canvas.opts["distance"]) * overflow * 1.025
+                    )
 
     # ------------------------------------------------------------------
     # Playback animation
@@ -1489,8 +1742,10 @@ class SectorMap3DView(QWidget):
                 else "Section: click point B on the ground  (press Section again to cancel)"
             )
             self.footer_hint.setStyleSheet(f"color: {SECTION_COLOR}; font-weight: 700;")
+            self.footer_hint.show()
         else:
-            self.footer_hint.setText(SCENE_HINT)
+            self.footer_hint.clear()
+            self.footer_hint.hide()
             self.footer_hint.setStyleSheet("")
         moment = self.state.traffic_time or (self.state.window[0] if self.state.window else None)
         if moment is not None and self.traffic_input.isChecked():

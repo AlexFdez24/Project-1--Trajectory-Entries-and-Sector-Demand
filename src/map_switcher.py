@@ -1,18 +1,37 @@
-from __future__ import annotations
-
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QHBoxLayout,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
+
+
+class _StableMapStack(QStackedWidget):
+    """Do not resize Overview's splitter when the OpenGL view is added.
+
+    QStackedWidget normally combines the size hints of *all* its pages. The
+    3D widget (in particular its footer) has a different minimum-size hint,
+    which can briefly squeeze the sector table during first initialization.
+    Keep the established 2D map geometry as the layout reference instead.
+    """
+
+    def sizeHint(self):
+        map_2d = self.widget(0) if self.count() else None
+        return map_2d.sizeHint() if map_2d is not None else super().sizeHint()
+
+    def minimumSizeHint(self):
+        map_2d = self.widget(0) if self.count() else None
+        return map_2d.minimumSizeHint() if map_2d is not None else super().minimumSizeHint()
+
 
 # ===================================================================================================
 # Class: SectorMapSwitcher
@@ -21,9 +40,10 @@ from PySide6.QtWidgets import (
 #              window keeps calling set_sectors, set_sector_statuses, highlight_sector, ... and both
 #              views stay in sync. Any other attribute is looked up on the 2D map.
 #
-#              The 3D view is created the first time it is opened: OpenGL (pyqtgraph + PyOpenGL)
-#              is only needed then, and if it is missing the 2D map keeps working. The 2D map is
-#              always kept up to date (the main window reads map_rect, sector_statuses, ... from
+#              After data is loaded and Overview is shown, the 3D view is prepared while
+#              the 2D map remains active. This avoids creating the OpenGL widget in the
+#              middle of the first 2D -> 3D click. The 2D view also works when 3D isn't available.
+#              The 2D map is always kept up to date (the main window reads map_rect, sector_statuses, ... from
 #              it and the Entries page uses it for the sector footprint).
 #
 #              viewport() returns the switcher itself, so overlays such as the sector information
@@ -44,12 +64,40 @@ class SectorMapSwitcher(QWidget):
         self._last_entries: tuple | None = None
         self._overlays_visible = True
         self._playback_interval_ms = 0
+        self._card_reserved_px = 0
         # Optional callable returning the other active sectors (any level) for the 3D view,
         # used when set_sectors is called without context_sectors.
         self.context_provider = None
 
-        self.stack = QStackedWidget()
+        # Pre-create the 3D widget shortly after Overview becomes visible.
+        # Never change the active page while preparing it.
+        self._prewarm_attempted = False
+        self._prewarm_timer = QTimer(self)
+        self._prewarm_timer.setSingleShot(True)
+        self._prewarm_timer.setInterval(600)
+        self._prewarm_timer.timeout.connect(self._prewarm_3d)
+
+        self.stack = _StableMapStack()
         self.stack.addWidget(map_2d)
+
+        # Qt 6.4+ may destroy and recreate the native main window when its
+        # first QOpenGLWidget is attached *after* the window is already visible.
+        # This looks like the entire app closes and reopens just after Load.
+        # Add an unused OpenGL page now, while MainWindow is being constructed,
+        # so Qt chooses an OpenGL-capable window surface before its first show.
+        # The real 3D view is still prepared only after data is loaded; this
+        # placeholder is never selected, painted, or populated with flight data.
+        # Missing Qt OpenGL support must not prevent normal 2D use.
+        self._gl_surface_anchor = None
+        try:
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget
+        except ImportError:
+            pass
+        else:
+            self._gl_surface_anchor = QOpenGLWidget()
+            self._gl_surface_anchor.setObjectName("glSurfaceAnchor")
+            self.stack.addWidget(self._gl_surface_anchor)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.stack)
@@ -75,6 +123,32 @@ class SectorMapSwitcher(QWidget):
         self.button_3d.setToolTip("3D view of the sector volumes and the traffic")
         self.button_2d.clicked.connect(self.show_2d)
         self.button_3d.clicked.connect(self.show_3d)
+        # The menu gets populated when the 3D view is constructed.
+        # Preserve its header space even when hidden in 2D: no horizontal jump.
+        self.options_button = QPushButton("Options")
+        self.options_button.setObjectName("viewOptions3d")
+        self.options_button.setFixedHeight(30)
+        options_policy = self.options_button.sizePolicy()
+        options_policy.setRetainSizeWhenHidden(True)
+        self.options_button.setSizePolicy(options_policy)
+        self.options_button.setToolTip("3D layers, vertical scale and camera controls")
+        self.options_menu = QMenu(self.options_button)
+        # Force a light popup even when macOS/Windows uses a dark appearance.
+        self.options_menu.setObjectName("viewOptionsMenu")
+        self.options_menu.setStyleSheet(
+            """
+            QMenu#viewOptionsMenu {
+                background-color: #ffffff;
+                color: #1f2937;
+                border: 1px solid #cbd5e1;
+                padding: 0px;
+            }
+            """
+        )
+        self.options_button.setMenu(self.options_menu)
+        switch_layout.addSpacing(6)
+        switch_layout.addWidget(self.options_button)
+        self.options_button.hide()
         self.mode_switch.setStyleSheet(
             """
             QPushButton#viewMode2d, QPushButton#viewMode3d {
@@ -101,6 +175,17 @@ class SectorMapSwitcher(QWidget):
                 color: #174ea6;
                 background: #e8eef8;
             }
+            QPushButton#viewOptions3d {
+                color: #174ea6;
+                background: white;
+                border: 1px solid #cbd1d8;
+                border-radius: 5px;
+                padding: 4px 9px;
+                font-weight: 600;
+            }
+            QPushButton#viewOptions3d:pressed {
+                background: #e8eef8;
+            }
             """
         )
 
@@ -109,6 +194,43 @@ class SectorMapSwitcher(QWidget):
         if name.startswith("_") or name in ("map_2d", "map_3d", "stack"):
             raise AttributeError(name)
         return getattr(self.map_2d, name)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._schedule_prewarm()
+
+    def _schedule_prewarm(self) -> None:
+        # Do nothing on the Files page or before the first sector data arrives.
+        # A single delayed attempt keeps loading and the initial 2D paint smooth.
+        if (
+            self.isVisible()
+            and self._last_sectors is not None
+            and self.map_3d is None
+            and not self._prewarm_attempted
+        ):
+            self._prewarm_timer.start()
+
+    def _prewarm_3d(self) -> None:
+        if not self.isVisible() or self.map_3d is not None or self._prewarm_attempted:
+            return
+        self._prewarm_attempted = True
+        # No popups or cursor change: missing OpenGL must not interrupt 2D use.
+        if self._create_3d(report_error=False):
+            # Adding a hidden OpenGL page can change the QStackedWidget's
+            # geometry *after* Overview's initial 2D Fit has completed.
+            # Refit once the layout has settled so the map cannot end up
+            # looking at an empty sea tile on its first opening.
+            QTimer.singleShot(40, self._restore_2d_fit_after_prewarm)
+
+    def _restore_2d_fit_after_prewarm(self) -> None:
+        # Do not change the 3D camera if the user has already switched views.
+        # The default 2D state should retain the initial Fit behaviour.
+        if (
+            self.isVisible()
+            and self.stack.currentWidget() is self.map_2d
+            and self._last_sectors is not None
+        ):
+            self.map_2d.fit_to_sectors()
 
     # ------------------------------------------------------------------
     # Mode
@@ -124,21 +246,31 @@ class SectorMapSwitcher(QWidget):
         return self
 
     def show_2d(self) -> None:
+        self.options_menu.close()
+        self.options_button.hide()
         self.stack.setCurrentWidget(self.map_2d)
         self.button_2d.setChecked(True)
+        if self.map_3d is not None:
+            self.map_3d.set_card_reserved_space(0)
+        self.map_2d.set_card_reserved_space(self._card_reserved_px)
         self.view_changed.emit()
 
     def show_3d(self) -> None:
+        self._prewarm_timer.stop()
         if self.map_3d is None and not self._create_3d():
             self.button_2d.setChecked(True)
             return
         self.stack.setCurrentWidget(self.map_3d)
         self.button_3d.setChecked(True)
+        self.options_button.show()
+        self.map_2d.set_card_reserved_space(0)
+        self.map_3d.set_card_reserved_space(self._card_reserved_px)
         self.view_changed.emit()
 
-    def _create_3d(self) -> bool:
+    def _create_3d(self, *, report_error: bool = True) -> bool:
         error_message = None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        if report_error:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             from src.gui_3d import SectorMap3DView
 
@@ -146,19 +278,29 @@ class SectorMapSwitcher(QWidget):
         except Exception as error:  # missing pyqtgraph / PyOpenGL or no OpenGL driver
             error_message = str(error)
         finally:
-            QApplication.restoreOverrideCursor()
+            if report_error:
+                QApplication.restoreOverrideCursor()
         if error_message is not None:
-            QMessageBox.warning(
-                self,
-                "3D view",
-                "The 3D view could not be started:\n\n"
-                f"{error_message}\n\n"
-                "It needs the packages in requirements.txt (pyqtgraph, PyOpenGL) and OpenGL 2.1+.",
-            )
+            if report_error:
+                QMessageBox.warning(
+                    self,
+                    "3D view",
+                    "The 3D view could not be started:\n\n"
+                    f"{error_message}\n\n"
+                    "It needs the packages in requirements.txt (pyqtgraph, PyOpenGL) and OpenGL 2.1+.",
+                )
             return False
         self.map_3d = view
         view.sector_clicked.connect(self.sector_clicked.emit)
         self.stack.addWidget(view)
+        # Keep the actual 3D controls in the menu, so all existing signals,
+        # tooltips and checked states continue to work without proxy actions.
+        panel_action = QWidgetAction(self.options_menu)
+        panel_action.setDefaultWidget(view.options_panel)
+        self.options_menu.addAction(panel_action)
+        # Camera and section actions need the map immediately after clicking.
+        for button in (view.section_button, view.top_view_button, view.tilted_view_button):
+            button.clicked.connect(self.options_menu.close)
         # Replay the current state into the new view.
         if self._last_trajectories is not None:
             view.set_trajectories(self._last_trajectories)
@@ -185,6 +327,7 @@ class SectorMapSwitcher(QWidget):
             except Exception:
                 context_sectors = None
         self._last_sectors = (sectors, flight_level, list(context_sectors or []))
+        self._schedule_prewarm()
         self._last_statuses = {}
         self._last_selected = None
         self._overlays_visible = True
@@ -226,6 +369,17 @@ class SectorMapSwitcher(QWidget):
         self._playback_interval_ms = interval_ms
         if self.map_3d is not None:
             self.map_3d.set_playback(interval_ms)
+
+    def set_card_reserved_space(self, pixels: int) -> None:
+        """Reserve the same floating-card area in the currently visible map."""
+        self._card_reserved_px = max(0, int(pixels))
+        if self.is_3d():
+            self.map_2d.set_card_reserved_space(0)
+            self.map_3d.set_card_reserved_space(self._card_reserved_px)
+        else:
+            if self.map_3d is not None:
+                self.map_3d.set_card_reserved_space(0)
+            self.map_2d.set_card_reserved_space(self._card_reserved_px)
 
     def fit_to_sectors(self) -> None:
         self.current_view().fit_to_sectors()
