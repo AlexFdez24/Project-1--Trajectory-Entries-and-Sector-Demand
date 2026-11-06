@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QPushButton, QSizePolicy, QStyledItemDelegate, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
+    QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
 from src.services.analysis_features import (
@@ -59,8 +59,16 @@ class ConfigurationTimeline(QWidget):
             p.setPen(QPen(QColor("#8d99aa"), 1))
             p.drawLine(x, y - 4, x, y + 4)
             p.setPen(QColor("#6a7685"))
-            shift = -1 if hour == 0 else -22 if hour == 24 else -12
-            p.drawText(x + shift, 35, f"{hour:02d}:00")
+            
+            text = f"{hour:02d}:00"
+            if hour == 0:
+                p.drawText(x, 35, text)
+            elif hour == 24:
+                text_width = p.fontMetrics().horizontalAdvance(text)
+                p.drawText(x - text_width, 35, text)
+            else:
+                text_width = p.fontMetrics().horizontalAdvance(text)
+                p.drawText(x - text_width // 2, 35, text)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor("#e36236")))
         for minute in self.by_minute:
@@ -88,17 +96,25 @@ class ConfigurationTimeline(QWidget):
         super().mousePressEvent(event)
 
 
-class _PreserveSelectedForegroundDelegate(QStyledItemDelegate):
-    """Keep each item's foreground colour when its row is selected."""
+class HotspotForegroundDelegate(QStyledItemDelegate):
+    """Preserve each cell's foreground colour while a row is selected."""
 
-    def initStyleOption(self, option, index) -> None:
-        super().initStyleOption(option, index)
+    def paint(self, painter, option, index) -> None:
+        styled_option = QStyleOptionViewItem(option)
+        self.initStyleOption(styled_option, index)
+
         foreground = index.data(Qt.ItemDataRole.ForegroundRole)
-        if foreground is not None and foreground.style() != Qt.BrushStyle.NoBrush:
-            from PySide6.QtGui import QPalette
-            option.palette.setBrush(
-                QPalette.ColorRole.HighlightedText, foreground
+        if foreground is not None:
+            # Qt uses HighlightedText for selected cells. Explicitly provide
+            # the cell's own foreground brush for that state as well.
+            styled_option.palette.setBrush(
+                styled_option.palette.ColorRole.Text, foreground
             )
+            styled_option.palette.setBrush(
+                styled_option.palette.ColorRole.HighlightedText, foreground
+            )
+
+        super().paint(painter, styled_option, index)
 
 
 class HotspotExplorerDialog(QDialog):
@@ -212,14 +228,12 @@ class HotspotExplorerDialog(QDialog):
 
         self.table = QTableWidget(len(hotspots), 6)
         self.table.setObjectName("hotspotTable")
+        self.table.setItemDelegate(HotspotForegroundDelegate(self.table))
         self.table.setHorizontalHeaderLabels(
             ["Sector", "Start", "End", "Entries", "Capacity", "Usage"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        # The delegate preserves each cell's own foreground (including red
-        # over-capacity usage) while Qt paints the selected-row highlight.
-        self.table.setItemDelegate(_PreserveSelectedForegroundDelegate(self.table))
         # Keep row selection, but suppress the focused/current-cell indicator so
         # the clicked cell is not visually distinguished from the rest of the row.
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)

@@ -199,6 +199,22 @@ class SectorMapView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#b8c8b0")))
         self.setFrameShape(QFrame.Shape.NoFrame)
+        # Small viewport overlay shown when the selected flight level has no
+        # sector geometry in the 2D map. It stays centred while the map moves.
+        self.empty_level_label = QLabel(self.viewport())
+        self.empty_level_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_level_label.setStyleSheet(
+            "QLabel {"
+            " background-color: rgba(255, 255, 255, 220);"
+            " color: #334155;"
+            " border: 1px solid rgba(100, 116, 139, 150);"
+            " border-radius: 6px;"
+            " padding: 7px 12px;"
+            " font-size: 11px;"
+            " font-weight: 600;"
+            "}"
+        )
+        self.empty_level_label.hide()
         self.track_items: list[QGraphicsItem] = []
         self.inspector_mode = False  # Only the Flight Inspector uses the distinct route palette.
         self.sector_items: dict[str, list[QGraphicsPolygonItem]] = {}
@@ -228,7 +244,18 @@ class SectorMapView(QGraphicsView):
 
     def viewport_changed(self) -> None:
         self.load_visible_tiles()
+        self.center_empty_level_message()
         self.view_changed.emit()
+
+    def center_empty_level_message(self) -> None:
+        """Keep the empty-level notice centred over the visible map area."""
+        if not hasattr(self, "empty_level_label") or self.empty_level_label.isHidden():
+            return
+        self.empty_level_label.adjustSize()
+        x = (self.viewport().width() - self.empty_level_label.width()) // 2
+        y = (self.viewport().height() - self.empty_level_label.height()) // 2
+        self.empty_level_label.move(max(0, x), max(0, y))
+        self.empty_level_label.raise_()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -614,6 +641,18 @@ class SectorMapView(QGraphicsView):
             except Exception:
                 continue
 
+        # In the 2D overview, make it explicit when this flight level has no
+        # drawable sectors. Do not show this notice in Flight Inspector.
+        if not self.inspector_mode and not sector_geometries:
+            self.empty_level_label.setText(
+                f"No sectors available at FL{flight_level}"
+            )
+            self.empty_level_label.adjustSize()
+            self.empty_level_label.show()
+            self.center_empty_level_message()
+        else:
+            self.empty_level_label.hide()
+
         # If no sector is active at this time, keep the previous fitted area.
         # On the first such interval, use the closest operational configuration
         # as a geographic reference, but do not display its sector shapes.
@@ -921,6 +960,7 @@ class SectorMapView(QGraphicsView):
         event.accept()
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self.center_empty_level_message()
         if self.reserved_right_px and not self.map_rect.isEmpty():
             # Retain scale when the sectors fit; otherwise use a safe Fit.
             QTimer.singleShot(0, self.keep_sectors_clear_of_card)
@@ -1337,9 +1377,10 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(28, 22, 28, 26)
+        # Keep the navigation flush with the top of the client area. The space
+        # previously reserved above it is now available to the Overview map.
+        layout.setContentsMargins(28, 0, 28, 26)
         layout.setSpacing(0)
-        layout.addSpacing(18)
         layout.addWidget(self.create_top_nav())
         layout.addSpacing(16)
         self.pages = QStackedWidget()
@@ -1838,6 +1879,11 @@ class MainWindow(QMainWindow):
         timeline_layout.setHorizontalSpacing(12)
         timeline_layout.setVerticalSpacing(5)
         timeline_layout.setColumnStretch(1, 1)
+        # Reserve the same small right-hand inset for both time axes. This
+        # prevents the 24:00 endpoint label from being clipped while keeping
+        # the slider and configuration markers exactly the same length.
+        timeline_layout.setColumnMinimumWidth(2, 28)
+        timeline_layout.setColumnStretch(2, 0)
 
         playback_controls = QHBoxLayout()
         playback_controls.setContentsMargins(0, 0, 0, 0)
