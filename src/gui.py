@@ -2,7 +2,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
 from pathlib import Path
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QThread, QLocale
 from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPainterPath, QPixmap, QPolygonF, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
     QButtonGroup,
+    QCalendarWidget,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -37,6 +38,8 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QStyle,
+    QStyleFactory,
+    QProxyStyle,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -88,6 +91,47 @@ DEFAULT_FILES = {
     "CAPACITY": "capacity_sector_level.csv",
     "ACCS": "accs.txt",
 }
+
+
+class TriangleArrowStyle(QProxyStyle):
+    """Paint compact, visible triangular indicators for spin boxes."""
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        up_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinUp,
+            QStyle.PrimitiveElement.PE_IndicatorArrowUp,
+        }
+        down_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinDown,
+            QStyle.PrimitiveElement.PE_IndicatorArrowDown,
+        }
+        if element not in up_elements and element not in down_elements:
+            return super().drawPrimitive(element, option, painter, widget)
+
+        rect = option.rect
+        cx, cy = rect.center().x(), rect.center().y()
+        # Match the smaller indicator size used by Fusion combo boxes.
+        half_w, half_h = 3, 2
+        if element in up_elements:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy + half_h),
+                QPointF(cx + half_w, cy + half_h),
+                QPointF(cx, cy - half_h),
+            ])
+        else:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy - half_h),
+                QPointF(cx + half_w, cy - half_h),
+                QPointF(cx, cy + half_h),
+            ])
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#374151"))
+        painter.drawPolygon(points)
+        painter.restore()
+
 class EntryDetailsSelectionDelegate(QStyledItemDelegate):
     """Show selected entry rows in bold black without a selection highlight."""
 
@@ -1372,6 +1416,7 @@ class MainWindow(QMainWindow):
         self.resize(1500, 940)
         self.build_ui()
         self.apply_style()
+        self._apply_windows_arrow_compatibility()
         self.show_files_page()
     def build_ui(self) -> None:
         central = QWidget()
@@ -3216,6 +3261,52 @@ class MainWindow(QMainWindow):
             self.entry_thread.wait()
         super().closeEvent(event)
 
+    def _apply_windows_arrow_compatibility(self) -> None:
+        """Use Qt's Fusion subcontrols so combo/spin arrows render on Windows.
+
+        macOS' native style draws these controls differently.  The custom
+        stylesheet changes their geometry, and on some Windows styles this
+        can leave the arrow subcontrols without a visible native indicator.
+        Fusion provides consistent, platform-independent arrows.
+        """
+        # Give each widget its own style instance. Qt takes ownership of a
+        # style passed to setStyle(), so sharing one instance can cause it to
+        # be deleted when another widget replaces or destroys its style.
+        # Keep combo/date arrows on Fusion's standard rendering, and paint
+        # only spin-box arrows ourselves.
+        for widget in self.findChildren(QComboBox):
+            style = QStyleFactory.create("Fusion")
+            if style is not None:
+                widget.setStyle(style)
+
+        # Keep the date field's display format, but show the popup calendar
+        # (month names and weekday names) in English.
+        english_locale = QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
+        for widget in self.findChildren(QDateEdit):
+            style = QStyleFactory.create("Fusion")
+            if style is not None:
+                widget.setStyle(style)
+            widget.setLocale(english_locale)
+            calendar = widget.calendarWidget()
+            if calendar is not None:
+                calendar.setLocale(english_locale)
+
+        for widget in self.findChildren(QSpinBox):
+            base_style = QStyleFactory.create("Fusion")
+            if base_style is not None:
+                widget.setStyle(TriangleArrowStyle(base_style))
+
+            # When the up/down buttons are used, Windows may leave the number
+            # highlighted. Clear that highlight after Qt finishes the step.
+            def clear_value_selection(_value, spinbox=widget):
+                def clear():
+                    line_edit = spinbox.lineEdit()
+                    if line_edit is not None and line_edit.hasSelectedText():
+                        line_edit.deselect()
+                QTimer.singleShot(0, clear)
+
+            widget.valueChanged.connect(clear_value_selection)
+
     def apply_style(self) -> None:
         self.setStyleSheet(
             """
@@ -3554,11 +3645,6 @@ class MainWindow(QMainWindow):
             }
             QComboBox {
                 padding-right: 30px;
-            }
-            QComboBox::drop-down {
-                width: 26px;
-                border: none;
-                border-left: 1px solid #d9dde2;
             }
             QComboBox QAbstractItemView {
                 color: #111111;
