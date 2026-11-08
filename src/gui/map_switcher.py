@@ -275,9 +275,16 @@ class SectorMapSwitcher(QWidget):
     # ------------------------------------------------------------------
     # Interface shared by both views
     # ------------------------------------------------------------------
-    def set_sectors(self, sectors, flight_level: int, reference_sectors=None, context_sectors=None) -> None:
-        """reference_sectors: only used by the 2D map to frame an empty interval.
-        context_sectors: other active sectors (any level), only drawn by the 3D view."""
+    def set_sectors(
+        self, sectors, flight_level: int, reference_sectors=None,
+        context_sectors=None, no_sectors_on_day: bool = False
+    ) -> None:
+        """Set active sectors and optionally indicate that the selected date has no COS sectors.
+
+        reference_sectors: only used by the 2D map to frame an empty interval.
+        context_sectors: other active sectors (any level), only drawn by the 3D view.
+        no_sectors_on_day: show the date-level empty-state message on the 2D map.
+        """
         sectors = list(sectors)
         if context_sectors is None and self.context_provider is not None:
             try:
@@ -289,7 +296,10 @@ class SectorMapSwitcher(QWidget):
         self._last_statuses = {}
         self._last_selected = None
         self._overlays_visible = True
-        self.map_2d.set_sectors(sectors, flight_level, reference_sectors)
+        self.map_2d.set_sectors(
+            sectors, flight_level, reference_sectors,
+            no_sectors_on_day=no_sectors_on_day,
+        )
         if self.map_3d is not None:
             self.map_3d.set_sectors(*self._last_sectors)
             self.map_3d.set_sector_overlays_visible(True)

@@ -633,7 +633,7 @@ class SectorMapView(QGraphicsView):
             new_position = self.mapToScene(QPoint(int(round(best[1])), int(round(best[2]))))
             label.setPos(new_position)
 
-    def set_sectors(self, sectors, flight_level: int, reference_sectors=None) -> None:
+    def set_sectors(self, sectors, flight_level: int, reference_sectors=None, no_sectors_on_day: bool = False) -> None:
         for item in self.track_items:
             self.map_scene.removeItem(item)
         self.track_items.clear()
@@ -680,7 +680,12 @@ class SectorMapView(QGraphicsView):
 
         # In the 2D overview, make it explicit when this flight level has no
         # drawable sectors. Do not show this notice in Flight Inspector.
-        if not self.inspector_mode and not sector_geometries:
+        if not self.inspector_mode and no_sectors_on_day:
+            self.empty_level_label.setText("No sectors available on this date")
+            self.empty_level_label.adjustSize()
+            self.empty_level_label.show()
+            self.center_empty_level_message()
+        elif not self.inspector_mode and not sector_geometries:
             self.empty_level_label.setText(
                 f"No sectors available at FL{flight_level}"
             )
@@ -1400,6 +1405,7 @@ class MainWindow(QMainWindow):
         self._allow_exact_time = False
         self.capacities = []
         self.capacity_by_sector: dict[str, int] = {}
+        self.cos_dates_by_centre: dict[str, set] = {}
         self.file_paths: dict[str, Path] = {}
         self.file_inputs: dict[str, QLineEdit] = {}
         self.file_requirement_labels: dict[str, QLabel] = {}
@@ -1449,6 +1455,14 @@ class MainWindow(QMainWindow):
         self.export_button = QPushButton("Export results")
         self.export_button.setObjectName("navButton")
         self.export_button.setCheckable(True)
+
+        # Before the input files have been loaded, Files is the only
+        # available workflow page. Reveal the remaining navigation buttons
+        # after a successful load.
+        self.overview_button.hide()
+        self.entries_button.hide()
+        self.export_button.hide()
+
         group = QButtonGroup(self)
         group.setExclusive(True)
         group.addButton(self.files_button)
@@ -1465,6 +1479,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.export_button)
         layout.addStretch()
         return nav
+    def set_data_navigation_visible(self, visible: bool) -> None:
+        """Show analysis pages only after the input data has loaded successfully."""
+        self.overview_button.setVisible(visible)
+        self.entries_button.setVisible(visible)
+        self.export_button.setVisible(visible)
+
     def show_files_page(self) -> None:
         self.stop_playback()
         if hasattr(self, "sector_card") and not self.sector_card.isHidden():
@@ -2296,6 +2316,7 @@ class MainWindow(QMainWindow):
             # Fit when Overview has a real viewport, not while it is hidden.
             QTimer.singleShot(0, self.sector_map.fit_to_sectors)
             self._data_ready = True
+            self.set_data_navigation_visible(True)
             self.start_entry_calculation()
         except Exception as error:
             self.set_loading_state(False)
@@ -2312,6 +2333,9 @@ class MainWindow(QMainWindow):
         # COS defines when sector configurations exist; SO6 only defines traffic.
         # The calendar must cover the COS period, even without any trajectories.
         cos_dates = [record.date for record in opening_scheme_file.records]
+        self.cos_dates_by_centre = {}
+        for record in opening_scheme_file.records:
+            self.cos_dates_by_centre.setdefault(record.acc_name, set()).add(record.date)
         if cos_dates:
             first_day, last_day = min(cos_dates), max(cos_dates)
         elif opening_scheme_file.header is not None:
@@ -3125,7 +3149,21 @@ class MainWindow(QMainWindow):
         reference_sectors = None
         if not visible_sectors and self.sector_map.map_rect.isEmpty():
             reference_sectors = self.map_reference_sectors(moment, acc_name, flight_level)
-        self.sector_map.set_sectors(visible_sectors, flight_level, reference_sectors)
+
+        # Show a date-level notice only when the COS contains no opening
+        # records at all for the selected date (and selected centre, if any).
+        selected_day = moment.date()
+        if acc_name is None:
+            has_cos_records_for_day = any(
+                selected_day in dates
+                for dates in self.cos_dates_by_centre.values()
+            )
+        else:
+            has_cos_records_for_day = selected_day in self.cos_dates_by_centre.get(acc_name, set())
+        self.sector_map.set_sectors(
+            visible_sectors, flight_level, reference_sectors,
+            no_sectors_on_day=not has_cos_records_for_day,
+        )
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
         self._refreshing_sectors = False
