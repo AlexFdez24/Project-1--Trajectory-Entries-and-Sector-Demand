@@ -148,7 +148,7 @@ class HotspotExplorerDialog(QDialog):
 
         subtitle = QLabel(
             "Only sectors active at the window start and visible at the "
-            "selected FL are considered. Entry counts include all flight levels."
+            "selected FL are considered."
         )
         subtitle.setObjectName("hotspotSubtitle")
         subtitle.setWordWrap(True)
