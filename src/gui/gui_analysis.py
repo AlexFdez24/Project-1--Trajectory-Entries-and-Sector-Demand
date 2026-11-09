@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from src.gui import styles
-from .dialogs import apply_light_palette
 
 from collections import defaultdict
 from datetime import datetime
@@ -135,7 +134,6 @@ class HotspotExplorerDialog(QDialog):
         super().__init__(parent)
         self.hotspots = hotspots
         self.setObjectName("hotspotExplorerDialog")
-        apply_light_palette(self)
         self.setStyleSheet(styles.HOTSPOT_DIALOG_QSS)
         self.setWindowTitle("Traffic Hotspot Explorer")
         self.resize(960, 640)
@@ -150,7 +148,7 @@ class HotspotExplorerDialog(QDialog):
 
         subtitle = QLabel(
             "Only sectors active at the window start and visible at the "
-            "selected FL are considered."
+            "selected FL are considered. Entry counts include all flight levels."
         )
         subtitle.setObjectName("hotspotSubtitle")
         subtitle.setWordWrap(True)
@@ -344,7 +342,6 @@ class FlightInspectorDialog(QDialog):
             )
         self.setWindowTitle(f"Flight Inspector · {flight_id}")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        apply_light_palette(self)
         self.setStyleSheet(styles.FLIGHT_INSPECTOR_DIALOG_QSS)
         self.resize(1080, 790)
         self.setMinimumSize(840, 620)

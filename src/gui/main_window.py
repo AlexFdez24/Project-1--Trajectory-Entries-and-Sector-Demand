@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
     QDialog,
+    QFileDialog,
     QFrame,
     QGraphicsItem,
     QGraphicsPolygonItem,
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListView,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QProgressBar,
     QSizePolicy,
@@ -53,10 +55,6 @@ from src.services.analysis_features import (
     classify_exit_reason, configuration_changes, find_daily_hotspots,
     position_at, relevant_segments,
     segment_endpoints,
-)
-from .dialogs import (
-    apply_light_palette, open_file, save_file,
-    show_error, show_information, show_warning,
 )
 from .map_switcher import SectorMapSwitcher
 from .gui_analysis import (
@@ -135,6 +133,43 @@ class TriangleArrowStyle(QProxyStyle):
         painter.setBrush(QColor("#374151"))
         painter.drawPolygon(points)
         painter.restore()
+
+
+class NoCaretLineEditStyle(QProxyStyle):
+    """Hide the text insertion caret while keeping QLineEdit fully editable."""
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric == QStyle.PixelMetric.PM_TextCursorWidth:
+            return 0
+        return super().pixelMetric(metric, option, widget)
+
+
+class CleanSpinBox(QSpinBox):
+    """Editable numeric selector without a visible caret or blue arrow selection."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        editor = self.lineEdit()
+        if editor is not None:
+            # Cosmetic only: the editor remains writable, including when focused.
+            palette = editor.palette()
+            palette.setColor(QPalette.ColorRole.Highlight, QColor("#ffffff"))
+            palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
+            editor.setPalette(palette)
+        self.editingFinished.connect(self._clear_arrow_focus)
+
+    def stepBy(self, steps: int) -> None:
+        super().stepBy(steps)
+        self._clear_arrow_focus()
+        # macOS/Qt may reselect the value once the arrow click ends.
+        QTimer.singleShot(0, self._clear_arrow_focus)
+
+    def _clear_arrow_focus(self) -> None:
+        editor = self.lineEdit()
+        if editor is not None:
+            editor.deselect()
+
+
 
 class EntryDetailsSelectionDelegate(QStyledItemDelegate):
     """Show selected entry rows in bold black without a selection highlight."""
@@ -1642,7 +1677,7 @@ class MainWindow(QMainWindow):
         return page
     def select_file(self, key: str) -> None:
         _, extension, required = FILE_TYPES[key]
-        filename, _ = open_file(
+        filename, _ = QFileDialog.getOpenFileName(
             self,
             f"Select {key} file",
             "",
@@ -1664,7 +1699,7 @@ class MainWindow(QMainWindow):
     def load_default_files(self) -> None:
         data_dir = Path(__file__).resolve().parents[2] / "data"
         if not data_dir.exists():
-            show_warning(
+            QMessageBox.warning(
                 self,
                 "Default files",
                 f"Data folder not found:\n{data_dir}",
@@ -1694,7 +1729,7 @@ class MainWindow(QMainWindow):
             requirement.update()
         self.update_files_status()
         if missing:
-            show_warning(
+            QMessageBox.warning(
                 self,
                 "Default files",
                 "These files were not found in data/:\n\n"
@@ -1734,7 +1769,7 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(self.date_input)
         controls_layout.addSpacing(12)
         controls_layout.addWidget(QLabel("Window"))
-        self.window_input = QSpinBox()
+        self.window_input = CleanSpinBox()
         self.window_input.setRange(1, 180)
         self.window_input.setValue(60)
         self.window_input.setSuffix(" min")
@@ -1743,10 +1778,11 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(self.window_input)
         controls_layout.addSpacing(12)
         controls_layout.addWidget(QLabel("Step"))
-        self.step_input = QSpinBox()
+        self.step_input = CleanSpinBox()
         self.step_input.setRange(1, 60)
         self.step_input.setValue(5)
         self.step_input.setSuffix(" min")
+        self.step_input.setKeyboardTracking(False)
         self.step_input.valueChanged.connect(self.update_timeline_step)
         controls_layout.addWidget(self.step_input)
         controls_layout.addSpacing(12)
@@ -1760,7 +1796,7 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(self.centre_input)
         controls_layout.addSpacing(12)
         controls_layout.addWidget(QLabel("Flight level"))
-        self.flight_level_input = QSpinBox()
+        self.flight_level_input = CleanSpinBox()
         self.flight_level_input.setRange(0, 660)
         self.flight_level_input.setSingleStep(5)
         self.flight_level_input.setValue(350)
@@ -1777,7 +1813,7 @@ class MainWindow(QMainWindow):
         parameters_layout = QHBoxLayout()
         parameters_layout.setSpacing(10)
         parameters_layout.addWidget(QLabel("Minimum time in sector"))
-        self.minimum_time_input = QSpinBox()
+        self.minimum_time_input = CleanSpinBox()
         self.minimum_time_input.setRange(0, 3600)
         self.minimum_time_input.setValue(30)
         self.minimum_time_input.setSuffix(" s")
@@ -1789,7 +1825,7 @@ class MainWindow(QMainWindow):
         parameters_layout.addWidget(self.minimum_time_input)
         parameters_layout.addSpacing(15)
         parameters_layout.addWidget(QLabel("Reentry time"))
-        self.reentry_time_input = QSpinBox()
+        self.reentry_time_input = CleanSpinBox()
         self.reentry_time_input.setRange(0, 3600)
         self.reentry_time_input.setValue(60)
         self.reentry_time_input.setSuffix(" s")
@@ -1800,6 +1836,15 @@ class MainWindow(QMainWindow):
         self.reentry_time_input.valueChanged.connect(self.entry_parameters_changed)
         parameters_layout.addWidget(self.reentry_time_input)
         parameters_layout.addSpacing(15)
+        # Clear any residual text selection after arrows or completed edits
+        # for all five numeric controls, without disabling manual input.
+        for spinbox in (
+            self.window_input, self.step_input, self.flight_level_input,
+            self.minimum_time_input, self.reentry_time_input,
+        ):
+            spinbox.editingFinished.connect(
+                lambda box=spinbox: QTimer.singleShot(0, box._clear_arrow_focus)
+            )
         self.entry_calculation_status = QLabel("Load data to calculate entries")
         self.entry_calculation_status.setObjectName("hint")
         self.entry_calculation_status.setFixedWidth(460)
@@ -2260,7 +2305,7 @@ class MainWindow(QMainWindow):
         required = [key for key, (_, _, is_required) in FILE_TYPES.items() if is_required]
         missing = [key for key in required if key not in self.file_paths]
         if missing:
-            show_warning(
+            QMessageBox.warning(
                 self,
                 "Missing files",
                 "Select the following files:\n\n" + "\n".join(missing),
@@ -2333,7 +2378,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             self.set_loading_state(False)
             self.load_progress_label.setText("Error while loading data")
-            show_error(self, "Error loading data", str(error))
+            QMessageBox.critical(self, "Error loading data", str(error))
     def update_overview(self, opening_scheme_file, invalid_capacities: list[dict]) -> None:
         centres = sorted({acc_name for acc_name, _ in self.airspace.configurations})
         self.centre_input.blockSignals(True)
@@ -2542,7 +2587,7 @@ class MainWindow(QMainWindow):
         self.entry_window_label.setText("Could not calculate entries")
         self.entries_status.setText("Entry calculation failed")
         self.entry_calculation_status.setText("Entry calculation failed")
-        show_error(self, "Entry calculation", message)
+        QMessageBox.critical(self, "Entry calculation", message)
 
     def show_entry_action_information(self, title: str, explanation: str) -> None:
         """Compact, readable help dialog without QMessageBox's wide icon column."""
@@ -2550,7 +2595,6 @@ class MainWindow(QMainWindow):
         dialog.setObjectName("entryActionHelpDialog")
         dialog.setWindowTitle(title)
         dialog.setModal(True)
-        apply_light_palette(dialog)
         dialog.setStyleSheet(styles.ENTRY_HELP_DIALOG_QSS)
 
         content = QVBoxLayout(dialog)
@@ -2624,7 +2668,7 @@ class MainWindow(QMainWindow):
                 f"{self.window_input.value()}min_FL{self.flight_level_input.value()}_"
                 f"{centre}.csv"
             )
-        filename, _ = save_file(
+        filename, _ = QFileDialog.getSaveFileName(
             self, "Export sector demand", suggested, "CSV files (*.csv)"
         )
         if not filename:
@@ -2633,7 +2677,7 @@ class MainWindow(QMainWindow):
             rows = self._demand_export_rows(daily)
             export_overview_demand_csv(rows, filename)
         except (OSError, ValueError) as error:
-            show_error(self, "Export sector demand", str(error))
+            QMessageBox.critical(self, "Export sector demand", str(error))
             return
         self.export_result_status.setText(
             f"Saved {len(rows):,} sector demand rows to {Path(filename).name}"
@@ -2648,7 +2692,7 @@ class MainWindow(QMainWindow):
     def export_all_entries(self) -> None:
         if self.entry_index is None:
             return
-        filename, _ = save_file(
+        filename, _ = QFileDialog.getSaveFileName(
             self, "Export entries", "entry_results_with_date.csv", "CSV files (*.csv)"
         )
         if not filename:
@@ -2659,7 +2703,7 @@ class MainWindow(QMainWindow):
                 f"Saved {len(self.entries):,} entries to {Path(filename).name}"
             )
         except OSError as error:
-            show_error(self, "Export entries", str(error))
+            QMessageBox.critical(self, "Export entries", str(error))
 
     def export_window_entries(self) -> None:
         if self.entry_index is None:
@@ -2675,7 +2719,7 @@ class MainWindow(QMainWindow):
             f"entries_{start:%Y%m%d_%H%M}_"
             f"{self.window_input.value()}min.csv"
         )
-        filename, _ = save_file(
+        filename, _ = QFileDialog.getSaveFileName(
             self, "Export entries for selected window", suggested_name,
             "CSV files (*.csv)",
         )
@@ -2687,7 +2731,7 @@ class MainWindow(QMainWindow):
                 f"Saved {len(window_entries):,} entries to {Path(filename).name}"
             )
         except OSError as error:
-            show_error(self, "Export entries", str(error))
+            QMessageBox.critical(self, "Export entries", str(error))
 
     def window_bounds(self) -> tuple[datetime, datetime]:
         start = self.selected_datetime()
@@ -2880,7 +2924,7 @@ class MainWindow(QMainWindow):
             return
         trajectory = self.trajectories_by_id.get(entry.flight_identifier)
         if trajectory is None:
-            show_information(self, "Flight Inspector", "SO6 trajectory not found")
+            QMessageBox.information(self, "Flight Inspector", "SO6 trajectory not found")
             return
         sector = self.airspace.operational_sector(entry.sector_name)
         exit_assessment = classify_exit_reason(entry, trajectory, sector, self.airspace)
@@ -3373,6 +3417,16 @@ class MainWindow(QMainWindow):
             base_style = QStyleFactory.create("Fusion")
             if base_style is not None:
                 widget.setStyle(TriangleArrowStyle(base_style))
+
+            # Hide the caret for all five Overview controls even during
+            # manual typing. A per-editor style avoids changing spin arrows,
+            # the text's padding, or the application's other line edits.
+            if isinstance(widget, CleanSpinBox):
+                editor = widget.lineEdit()
+                editor_style = QStyleFactory.create("Fusion")
+                if editor is not None and editor_style is not None:
+                    editor.setStyle(NoCaretLineEditStyle(editor_style))
+                continue
 
             # When the up/down buttons are used, Windows may leave the number
             # highlighted. Clear that highlight after Qt finishes the step.
