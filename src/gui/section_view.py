@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 from math import ceil, floor, log10
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QTimer
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QProxyStyle,
+    QStyle,
+    QStyleFactory,
     QSplitter,
     QSplitterHandle,
     QToolTip,
@@ -381,6 +384,83 @@ class _ProfileCanvas(QWidget):
         super().leaveEvent(event)
 
 
+
+
+class _SectionArrowStyle(QProxyStyle):
+    """Draw compact spin-box arrows consistently on Windows and macOS."""
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        up_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinUp,
+            QStyle.PrimitiveElement.PE_IndicatorArrowUp,
+        }
+        down_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinDown,
+            QStyle.PrimitiveElement.PE_IndicatorArrowDown,
+        }
+        if element not in up_elements and element not in down_elements:
+            return super().drawPrimitive(element, option, painter, widget)
+
+        rect = option.rect
+        cx, cy = rect.center().x(), rect.center().y()
+        half_w, half_h = 3, 2
+        if element in up_elements:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy + half_h),
+                QPointF(cx + half_w, cy + half_h),
+                QPointF(cx, cy - half_h),
+            ])
+        else:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy - half_h),
+                QPointF(cx + half_w, cy - half_h),
+                QPointF(cx, cy + half_h),
+            ])
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#374151"))
+        painter.drawPolygon(points)
+        painter.restore()
+
+
+class SectionSpinBox(QSpinBox):
+    """Section numeric control with platform-independent arrows and clean stepping."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        base_style = QStyleFactory.create("Fusion")
+        if base_style is not None:
+            self.setStyle(_SectionArrowStyle(base_style))
+
+        self.setStyleSheet(
+            """
+            QSpinBox {
+                color: #111111;
+                background: white;
+                border: 1px solid #cbd1d8;
+                border-radius: 5px;
+                padding: 4px 6px;
+            }
+            """
+        )
+        self.valueChanged.connect(self._clear_selection_later)
+
+    def stepBy(self, steps: int) -> None:
+        super().stepBy(steps)
+        self._clear_selection()
+        QTimer.singleShot(0, self._clear_selection)
+
+    def _clear_selection_later(self, _value: int) -> None:
+        QTimer.singleShot(0, self._clear_selection)
+
+    def _clear_selection(self) -> None:
+        editor = self.lineEdit()
+        if editor is not None and editor.hasSelectedText():
+            editor.deselect()
+
+
 # ===============================================================================================
 # Class: SectionProfileView
 # Description: Panel shown under the 3D scene: title, corridor width, close button and the
@@ -412,7 +492,7 @@ class SectionProfileView(QFrame):
         self.summary.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.summary, 1)
         header.addWidget(QLabel("Corridor ±"))
-        self.corridor_input = QSpinBox()
+        self.corridor_input = SectionSpinBox(self)
         self.corridor_input.setRange(1, 60)
         self.corridor_input.setValue(10)
         self.corridor_input.setSuffix(" NM")
