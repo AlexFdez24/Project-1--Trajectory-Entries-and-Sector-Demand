@@ -144,11 +144,33 @@ class NoCaretLineEditStyle(QProxyStyle):
         return super().pixelMetric(metric, option, widget)
 
 
+class NoCaretLineEdit(QLineEdit):
+    """Editable line edit that suppresses the caret without painting over text."""
+
+    def paintEvent(self, event) -> None:
+        # QLineEdit draws the insertion caret as part of its own paint routine.
+        # Temporarily make it read-only for that paint operation only: the text
+        # remains fully editable before and after painting, and no part of the
+        # displayed value is covered or erased.
+        was_read_only = self.isReadOnly()
+        if not was_read_only:
+            self.setReadOnly(True)
+        try:
+            super().paintEvent(event)
+        finally:
+            if not was_read_only:
+                self.setReadOnly(False)
+
+
 class CleanSpinBox(QSpinBox):
     """Editable numeric selector without a visible caret or blue arrow selection."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        # Replace the internal editor with an editable line edit that also
+        # masks the caret during painting (Qt stylesheets can ignore the
+        # PM_TextCursorWidth style metric on Windows).
+        self.setLineEdit(NoCaretLineEdit(self))
         editor = self.lineEdit()
         if editor is not None:
             # Cosmetic only: the editor remains writable, including when focused.
@@ -3413,9 +3435,11 @@ class MainWindow(QMainWindow):
             # the text's padding, or the application's other line edits.
             if isinstance(widget, CleanSpinBox):
                 editor = widget.lineEdit()
-                editor_style = QStyleFactory.create("Fusion")
-                if editor is not None and editor_style is not None:
-                    editor.setStyle(NoCaretLineEditStyle(editor_style))
+                if editor is not None:
+                    # Wrap the editor's current style (after the application
+                    # stylesheet has been installed) and force a zero-width
+                    # insertion caret. The QLineEdit remains fully editable.
+                    editor.setStyle(NoCaretLineEditStyle(editor.style()))
                 continue
 
             # When the up/down buttons are used, Windows may leave the number

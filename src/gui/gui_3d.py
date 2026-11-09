@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSpinBox,
     QStyle,
@@ -111,20 +112,46 @@ class OptionsTriangleArrowStyle(QProxyStyle):
         painter.restore()
 
 
+class OptionsNoCaretLineEditStyle(QProxyStyle):
+    """Hide the text insertion caret while keeping QLineEdit fully editable."""
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric == QStyle.PixelMetric.PM_TextCursorWidth:
+            return 0
+        return super().pixelMetric(metric, option, widget)
+
+
+class OptionsNoCaretLineEdit(QLineEdit):
+    """Editable line edit that suppresses the caret without painting over text."""
+
+    def paintEvent(self, event) -> None:
+        was_read_only = self.isReadOnly()
+        if not was_read_only:
+            self.setReadOnly(True)
+        try:
+            super().paintEvent(event)
+        finally:
+            if not was_read_only:
+                self.setReadOnly(False)
+
+
 class OptionsSpinBox(QSpinBox):
     """3D options selector with the same post-step selection fix as the header."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setLineEdit(OptionsNoCaretLineEdit(self))
         base_style = QStyleFactory.create("Fusion")
         if base_style is not None:
             self.setStyle(OptionsTriangleArrowStyle(base_style))
         editor = self.lineEdit()
         if editor is not None:
+            editor.setStyle(OptionsNoCaretLineEditStyle(editor.style()))
             palette = editor.palette()
             palette.setColor(QPalette.ColorRole.Highlight, QColor("#ffffff"))
             palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
             editor.setPalette(palette)
+        self.editingFinished.connect(self._clear_arrow_focus)
 
     def stepBy(self, steps: int) -> None:
         super().stepBy(steps)

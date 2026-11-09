@@ -8,10 +8,11 @@ from math import ceil, floor, log10
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QLineEdit,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -425,11 +426,41 @@ class _SectionArrowStyle(QProxyStyle):
         painter.restore()
 
 
+class _NoCaretLineEditStyle(QProxyStyle):
+    """Hide the insertion caret without making the numeric editor read-only."""
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric == QStyle.PixelMetric.PM_TextCursorWidth:
+            return 0
+        return super().pixelMetric(metric, option, widget)
+
+
+class _NoCaretLineEdit(QLineEdit):
+    """Editable line edit that suppresses the caret without painting over text."""
+
+    def paintEvent(self, event) -> None:
+        # QLineEdit draws the insertion caret as part of its own paint routine.
+        # Temporarily make it read-only for that paint operation only: the text
+        # remains fully editable before and after painting, and no part of the
+        # displayed value is covered or erased.
+        was_read_only = self.isReadOnly()
+        if not was_read_only:
+            self.setReadOnly(True)
+        try:
+            super().paintEvent(event)
+        finally:
+            if not was_read_only:
+                self.setReadOnly(False)
+
+
 class SectionSpinBox(QSpinBox):
-    """Section numeric control with platform-independent arrows and clean stepping."""
+    """Section numeric control with hidden caret and clean stepping."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # Use a custom editable editor so the caret stays hidden even when
+        # the spin buttons change the value and Windows repaints the field.
+        self.setLineEdit(_NoCaretLineEdit(self))
         base_style = QStyleFactory.create("Fusion")
         if base_style is not None:
             self.setStyle(_SectionArrowStyle(base_style))
@@ -445,6 +476,11 @@ class SectionSpinBox(QSpinBox):
             }
             """
         )
+        editor = self.lineEdit()
+        if editor is not None:
+            # Apply this after the stylesheet so Windows cannot restore its
+            # native text-caret width when the field receives focus.
+            editor.setStyle(_NoCaretLineEditStyle(editor.style()))
         self.valueChanged.connect(self._clear_selection_later)
 
     def stepBy(self, steps: int) -> None:
