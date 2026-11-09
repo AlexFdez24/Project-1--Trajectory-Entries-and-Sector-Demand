@@ -416,30 +416,22 @@ class SectionProfileView(QFrame):
         self.corridor_input.setRange(1, 60)
         self.corridor_input.setValue(10)
         self.corridor_input.setSuffix(" NM")
-        self.corridor_input.setToolTip(
-            "Aircraft and trajectories closer than this to the section line are shown."
-        )
+        
         self.corridor_input.valueChanged.connect(self.corridor_changed.emit)
         header.addWidget(self.corridor_input)
         self.expand_button = QPushButton("Expand")
         self.expand_button.setObjectName("mapButton")
         self.expand_button.setCheckable(True)
-        self.expand_button.setToolTip("Use the whole map area for the section (hides the 3D scene).")
         self.expand_button.toggled.connect(self.expand_toggled.emit)
         header.addWidget(self.expand_button)
         self.window_button = QPushButton("Window")
         self.window_button.setObjectName("mapButton")
         self.window_button.setCheckable(True)
-        self.window_button.setToolTip(
-            "Open the section in its own window, which can be resized freely or moved\n"
-            "to another screen. Close that window to put the section back here."
-        )
         self.window_button.toggled.connect(self.window_toggled.emit)
         header.addWidget(self.window_button)
         close_button = QPushButton("✕")
         close_button.setObjectName("mapButton")
         close_button.setFixedWidth(32)
-        close_button.setToolTip("Remove the section")
         close_button.clicked.connect(self.close_requested.emit)
         header.addWidget(close_button)
         layout.addLayout(header)
