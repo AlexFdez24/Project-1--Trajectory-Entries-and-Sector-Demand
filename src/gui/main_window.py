@@ -1878,10 +1878,7 @@ class MainWindow(QMainWindow):
         sector_title_row.addStretch()
         self.hotspot_button = QPushButton("Find hotspots")
         self.hotspot_button.setObjectName("mapButton")
-        self.hotspot_button.setToolTip(
-            "Rank the most critical windows on the selected day using the current "
-            "centre, flight level, Window and Step."
-        )
+        
         self.hotspot_button.setEnabled(False)
         self.hotspot_button.clicked.connect(self.show_hotspot_explorer)
         sector_title_row.addWidget(self.hotspot_button)
@@ -2001,7 +1998,6 @@ class MainWindow(QMainWindow):
         next_button = QPushButton("▶")
         self.play_button = QPushButton("▶ Play")
         self.play_button.setObjectName("playButton")
-        self.play_button.setToolTip("Play or pause the time simulation (one Step every 0.8 s).")
         self.play_button.setEnabled(False)
         self.play_button.clicked.connect(self.toggle_playback)
         self.time_label = QLabel("10:00")

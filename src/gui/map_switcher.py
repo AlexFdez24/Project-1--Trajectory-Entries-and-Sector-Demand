@@ -129,8 +129,6 @@ class SectorMapSwitcher(QWidget):
             group.addButton(button)
             switch_layout.addWidget(button)
         self.button_2d.setChecked(True)
-        self.button_2d.setToolTip("Flat map at the selected flight level")
-        self.button_3d.setToolTip("3D view of the sector volumes and the traffic")
         self.button_2d.clicked.connect(self.show_2d)
         self.button_3d.clicked.connect(self.show_3d)
         # The menu gets populated when the 3D view is constructed.
@@ -141,7 +139,6 @@ class SectorMapSwitcher(QWidget):
         options_policy = self.options_button.sizePolicy()
         options_policy.setRetainSizeWhenHidden(True)
         self.options_button.setSizePolicy(options_policy)
-        self.options_button.setToolTip("3D layers, vertical scale and camera controls")
         self.options_menu = QMenu(self.options_button)
         # Force a light popup even when macOS/Windows uses a dark appearance.
         self.options_menu.setObjectName("viewOptionsMenu")

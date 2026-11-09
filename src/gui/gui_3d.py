@@ -799,7 +799,7 @@ class SectorMap3DView(QWidget):
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
-            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Inside sector &nbsp; "
+            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Trajectory inside sector &nbsp; "
             f"<span style='color:{CONTEXT_STYLE.edge}'>■</span> Other levels"
         )
         self.flight_legend.setObjectName("hint")
