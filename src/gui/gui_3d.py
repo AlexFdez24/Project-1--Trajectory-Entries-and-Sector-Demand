@@ -374,12 +374,28 @@ class _SceneCanvas(gl.GLViewWidget):
         self._press_position: QPointF | None = None
 
     def orbit(self, azim: float, elev: float) -> None:
-        """Allow turning the view, but never rolling the ground upside down."""
-        # Clamp *before* orbiting so there is never a transient underside view.
-        # GLViewWidget normally permits negative elevations below the terrain.
-        current = float(self.opts["elevation"])
-        allowed_elev = max(10.0 - current, min(90.0 - current, elev))
-        super().orbit(azim, allowed_elev)
+        """Keep mouse rotation upright at every zoom level.
+
+        Limiting elevation alone still allows a 180-degree horizontal turn,
+        which makes the map appear upside down when viewed from above.
+        Restrict azimuth around the default north-up orientation as well.
+        """
+        current_elev = float(self.opts["elevation"])
+        allowed_elev = max(10.0 - current_elev, min(90.0 - current_elev, elev))
+
+        # Keep up to 75 degrees of horizontal orbit either side of the
+        # initial view (-90 degrees), without allowing a full half-turn.
+        # Normalise angles to handle older camera states and wraparound.
+        initial_azimuth = -90.0
+        max_turn = 75.0
+        current_offset = (
+            (float(self.opts["azimuth"]) - initial_azimuth + 180.0) % 360.0
+        ) - 180.0
+        target_offset = max(-max_turn, min(max_turn, current_offset + azim))
+        allowed_azim = target_offset - current_offset
+
+        if allowed_azim or allowed_elev:
+            super().orbit(allowed_azim, allowed_elev)
 
     def paintGL(self) -> None:
         # Translucent items switch depth writes off; restore it so the frame clear works.
@@ -751,7 +767,7 @@ class SectorMap3DView(QWidget):
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
-            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Trajectory inside sector &nbsp; "
+            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Inside sector &nbsp; "
             f"<span style='color:{CONTEXT_STYLE.edge}'>■</span> Other levels"
         )
         self.flight_legend.setObjectName("hint")
