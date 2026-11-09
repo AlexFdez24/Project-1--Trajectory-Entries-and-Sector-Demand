@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
     QDialog,
-    QFileDialog,
     QFrame,
     QGraphicsItem,
     QGraphicsPolygonItem,
@@ -31,7 +30,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListView,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QProgressBar,
     QSizePolicy,
@@ -55,6 +53,10 @@ from src.services.analysis_features import (
     classify_exit_reason, configuration_changes, find_daily_hotspots,
     position_at, relevant_segments,
     segment_endpoints,
+)
+from .dialogs import (
+    apply_light_palette, open_file, save_file,
+    show_error, show_information, show_warning,
 )
 from .map_switcher import SectorMapSwitcher
 from .gui_analysis import (
@@ -1640,7 +1642,7 @@ class MainWindow(QMainWindow):
         return page
     def select_file(self, key: str) -> None:
         _, extension, required = FILE_TYPES[key]
-        filename, _ = QFileDialog.getOpenFileName(
+        filename, _ = open_file(
             self,
             f"Select {key} file",
             "",
@@ -1662,7 +1664,7 @@ class MainWindow(QMainWindow):
     def load_default_files(self) -> None:
         data_dir = Path(__file__).resolve().parents[2] / "data"
         if not data_dir.exists():
-            QMessageBox.warning(
+            show_warning(
                 self,
                 "Default files",
                 f"Data folder not found:\n{data_dir}",
@@ -1692,7 +1694,7 @@ class MainWindow(QMainWindow):
             requirement.update()
         self.update_files_status()
         if missing:
-            QMessageBox.warning(
+            show_warning(
                 self,
                 "Default files",
                 "These files were not found in data/:\n\n"
@@ -2258,7 +2260,7 @@ class MainWindow(QMainWindow):
         required = [key for key, (_, _, is_required) in FILE_TYPES.items() if is_required]
         missing = [key for key in required if key not in self.file_paths]
         if missing:
-            QMessageBox.warning(
+            show_warning(
                 self,
                 "Missing files",
                 "Select the following files:\n\n" + "\n".join(missing),
@@ -2331,7 +2333,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             self.set_loading_state(False)
             self.load_progress_label.setText("Error while loading data")
-            QMessageBox.critical(self, "Error loading data", str(error))
+            show_error(self, "Error loading data", str(error))
     def update_overview(self, opening_scheme_file, invalid_capacities: list[dict]) -> None:
         centres = sorted({acc_name for acc_name, _ in self.airspace.configurations})
         self.centre_input.blockSignals(True)
@@ -2540,7 +2542,7 @@ class MainWindow(QMainWindow):
         self.entry_window_label.setText("Could not calculate entries")
         self.entries_status.setText("Entry calculation failed")
         self.entry_calculation_status.setText("Entry calculation failed")
-        QMessageBox.critical(self, "Entry calculation", message)
+        show_error(self, "Entry calculation", message)
 
     def show_entry_action_information(self, title: str, explanation: str) -> None:
         """Compact, readable help dialog without QMessageBox's wide icon column."""
@@ -2548,6 +2550,7 @@ class MainWindow(QMainWindow):
         dialog.setObjectName("entryActionHelpDialog")
         dialog.setWindowTitle(title)
         dialog.setModal(True)
+        apply_light_palette(dialog)
         dialog.setStyleSheet(styles.ENTRY_HELP_DIALOG_QSS)
 
         content = QVBoxLayout(dialog)
@@ -2621,7 +2624,7 @@ class MainWindow(QMainWindow):
                 f"{self.window_input.value()}min_FL{self.flight_level_input.value()}_"
                 f"{centre}.csv"
             )
-        filename, _ = QFileDialog.getSaveFileName(
+        filename, _ = save_file(
             self, "Export sector demand", suggested, "CSV files (*.csv)"
         )
         if not filename:
@@ -2630,7 +2633,7 @@ class MainWindow(QMainWindow):
             rows = self._demand_export_rows(daily)
             export_overview_demand_csv(rows, filename)
         except (OSError, ValueError) as error:
-            QMessageBox.critical(self, "Export sector demand", str(error))
+            show_error(self, "Export sector demand", str(error))
             return
         self.export_result_status.setText(
             f"Saved {len(rows):,} sector demand rows to {Path(filename).name}"
@@ -2645,7 +2648,7 @@ class MainWindow(QMainWindow):
     def export_all_entries(self) -> None:
         if self.entry_index is None:
             return
-        filename, _ = QFileDialog.getSaveFileName(
+        filename, _ = save_file(
             self, "Export entries", "entry_results_with_date.csv", "CSV files (*.csv)"
         )
         if not filename:
@@ -2656,7 +2659,7 @@ class MainWindow(QMainWindow):
                 f"Saved {len(self.entries):,} entries to {Path(filename).name}"
             )
         except OSError as error:
-            QMessageBox.critical(self, "Export entries", str(error))
+            show_error(self, "Export entries", str(error))
 
     def export_window_entries(self) -> None:
         if self.entry_index is None:
@@ -2672,7 +2675,7 @@ class MainWindow(QMainWindow):
             f"entries_{start:%Y%m%d_%H%M}_"
             f"{self.window_input.value()}min.csv"
         )
-        filename, _ = QFileDialog.getSaveFileName(
+        filename, _ = save_file(
             self, "Export entries for selected window", suggested_name,
             "CSV files (*.csv)",
         )
@@ -2684,7 +2687,7 @@ class MainWindow(QMainWindow):
                 f"Saved {len(window_entries):,} entries to {Path(filename).name}"
             )
         except OSError as error:
-            QMessageBox.critical(self, "Export entries", str(error))
+            show_error(self, "Export entries", str(error))
 
     def window_bounds(self) -> tuple[datetime, datetime]:
         start = self.selected_datetime()
@@ -2845,7 +2848,7 @@ class MainWindow(QMainWindow):
         if (self.trajectory_bounds is not None and
                 (end <= self.trajectory_bounds[0] or
                  start > self.trajectory_bounds[1])):
-            window_description += "  ·  No traffic for this period"
+            window_description += "  ·  No SO6 traffic for this period"
         self.entry_window_label.setText(window_description)
         self.entry_table.setRowCount(len(sector_entries))
         for row, entry in enumerate(sector_entries):
@@ -2877,7 +2880,7 @@ class MainWindow(QMainWindow):
             return
         trajectory = self.trajectories_by_id.get(entry.flight_identifier)
         if trajectory is None:
-            QMessageBox.information(self, "Flight Inspector", "SO6 trajectory not found")
+            show_information(self, "Flight Inspector", "SO6 trajectory not found")
             return
         sector = self.airspace.operational_sector(entry.sector_name)
         exit_assessment = classify_exit_reason(entry, trajectory, sector, self.airspace)
@@ -3161,9 +3164,9 @@ class MainWindow(QMainWindow):
             else:
                 day_start = datetime.combine(day, datetime.min.time())
                 if not self.has_so6_traffic(day_start, day_start + timedelta(days=1)):
-                    notice = "Sectors are available, but there is no traffic on this date"
+                    notice = "Sectors are available, but there is no SO6 traffic on this date"
                 elif not self.has_so6_traffic(*self.window_bounds()):
-                    notice = "Traffic exists on this date, but not in the selected time window"
+                    notice = "SO6 traffic exists on this date, but not in the selected time window"
                 else:
                     notice = None
         self.sector_map.set_empty_message(notice)

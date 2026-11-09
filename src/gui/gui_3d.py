@@ -718,13 +718,6 @@ class SectorMap3DView(QWidget):
         for button in (self.section_button, self.top_view_button, self.tilted_view_button):
             view_buttons.addWidget(button)
         options_layout.addLayout(view_buttons)
-        options_layout.addSpacing(3)
-        # Preserve the live aircraft/flight count in the options popup.
-        self.scene_status = ElidedLabel("")
-        self.scene_status.setObjectName("hint")
-        self.scene_status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.scene_status.setToolTip("Traffic and selected-sector flight counts")
-        options_layout.addWidget(self.scene_status)
 
         self.canvas = _SceneCanvas(self)
         self.canvas.setMinimumHeight(110)
@@ -758,7 +751,7 @@ class SectorMap3DView(QWidget):
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
-            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Inside sector &nbsp; "
+            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Trajectory inside sector &nbsp; "
             f"<span style='color:{CONTEXT_STYLE.edge}'>■</span> Other levels"
         )
         self.flight_legend.setObjectName("hint")
@@ -1680,7 +1673,6 @@ class SectorMap3DView(QWidget):
         )
 
     def update_status_text(self) -> None:
-        parts = []
         if self.section_button.isChecked():
             # Drawing a section: the instructions replace the navigation hint, in orange.
             self.footer_hint.setText(
@@ -1694,12 +1686,6 @@ class SectorMap3DView(QWidget):
             self.footer_hint.clear()
             self.footer_hint.hide()
             self.footer_hint.setStyleSheet("")
-        moment = self.state.traffic_time or (self.state.window[0] if self.state.window else None)
-        if moment is not None and self.traffic_input.isChecked():
-            parts.append(f"{self.traffic_count} aircraft at {moment:%H:%M}")
-        if self.state.selected and self.flights_input.isChecked():
-            parts.append(f"{self.flight_count} flights into {self.state.selected}")
-        self.scene_status.setText("  ·  ".join(parts))
 
     # ------------------------------------------------------------------
     # Vertical section

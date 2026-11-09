@@ -32,6 +32,72 @@ def utilization_bar_qss(color: str) -> str:
             f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}"
     )
 
+# Standard dialogs must use a light surface even when macOS is in Dark Mode.
+# This is applied locally so the application's existing styles remain unchanged.
+MESSAGE_DIALOG_QSS = """
+    QMessageBox {
+        background-color: #f4f7fb;
+        color: #17283c;
+    }
+    QMessageBox QLabel {
+        background-color: transparent;
+        color: #17283c;
+        font-size: 13px;
+    }
+    QMessageBox QPushButton {
+        background-color: #ffffff;
+        color: #17283c;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 7px 18px;
+        min-width: 72px;
+        min-height: 22px;
+        font-size: 13px;
+    }
+    QMessageBox QPushButton:hover {
+        background-color: #eaf2fc;
+        border-color: #94b8e8;
+    }
+    QMessageBox QPushButton:pressed {
+        background-color: #dbeafe;
+    }
+"""
+
+FILE_DIALOG_QSS = """
+    QFileDialog {
+        background-color: #f4f7fb;
+        color: #17283c;
+    }
+    QFileDialog QLabel, QFileDialog QCheckBox {
+        color: #17283c;
+        background-color: transparent;
+    }
+    QFileDialog QLineEdit, QFileDialog QComboBox,
+    QFileDialog QTreeView, QFileDialog QListView {
+        background-color: #ffffff;
+        color: #17283c;
+        border: 1px solid #cbd5e1;
+        selection-background-color: #dbeafe;
+        selection-color: #17283c;
+    }
+    QFileDialog QHeaderView::section {
+        background-color: #e9f0f9;
+        color: #17283c;
+        border: 1px solid #d6e1ed;
+        padding: 4px;
+    }
+    QFileDialog QPushButton, QFileDialog QToolButton {
+        background-color: #ffffff;
+        color: #17283c;
+        border: 1px solid #cbd5e1;
+        border-radius: 5px;
+        padding: 5px 10px;
+    }
+    QFileDialog QPushButton:hover, QFileDialog QToolButton:hover {
+        background-color: #eaf2fc;
+    }
+"""
+
 ENTRY_HELP_DIALOG_QSS = (
     """
             QDialog#entryActionHelpDialog {

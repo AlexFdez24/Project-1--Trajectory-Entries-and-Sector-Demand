@@ -1,4 +1,5 @@
 from src.gui import styles
+from .dialogs import show_warning
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -8,7 +9,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -277,7 +277,7 @@ class SectorMapSwitcher(QWidget):
                 QApplication.restoreOverrideCursor()
         if error_message is not None:
             if report_error:
-                QMessageBox.warning(
+                show_warning(
                     self,
                     "3D view",
                     "The 3D view could not be started:\n\n"
