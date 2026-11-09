@@ -1774,7 +1774,6 @@ class MainWindow(QMainWindow):
         self.window_input.setValue(60)
         self.window_input.setSuffix(" min")
         self.window_input.valueChanged.connect(self.refresh_entry_counts)
-        self.window_input.setToolTip("Count entries whose entry time is in [time, time + window).")
         controls_layout.addWidget(self.window_input)
         controls_layout.addSpacing(12)
         controls_layout.addWidget(QLabel("Step"))
@@ -1818,9 +1817,7 @@ class MainWindow(QMainWindow):
         self.minimum_time_input.setValue(30)
         self.minimum_time_input.setSuffix(" s")
         self.minimum_time_input.setMinimumWidth(95)
-        self.minimum_time_input.setToolTip(
-            "Minimum duration inside a sector to register an entry."
-        )
+        
         self.minimum_time_input.valueChanged.connect(self.entry_parameters_changed)
         parameters_layout.addWidget(self.minimum_time_input)
         parameters_layout.addSpacing(15)
@@ -1830,9 +1827,7 @@ class MainWindow(QMainWindow):
         self.reentry_time_input.setValue(60)
         self.reentry_time_input.setSuffix(" s")
         self.reentry_time_input.setMinimumWidth(95)
-        self.reentry_time_input.setToolTip(
-            "Reentries separated by less than this time are merged."
-        )
+        
         self.reentry_time_input.valueChanged.connect(self.entry_parameters_changed)
         parameters_layout.addWidget(self.reentry_time_input)
         parameters_layout.addSpacing(15)
@@ -2415,9 +2410,7 @@ class MainWindow(QMainWindow):
         last_qdate = QDate(last_day.year, last_day.month, last_day.day)
         self.date_input.blockSignals(True)
         self.date_input.setDateRange(first_qdate, last_qdate)
-        self.date_input.setToolTip(
-            f"Opening scheme dates (COS): {first_day:%d/%m/%Y} – {last_day:%d/%m/%Y}"
-        )
+       
 
         # A date with real SO6 traffic is kept as the initial date. The day
         # field itself is not focused/selected automatically on page entry.
