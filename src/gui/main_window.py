@@ -1,4 +1,5 @@
 from src.gui import styles
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime, timedelta
 from math import atan, exp, log, pi, radians, tan
@@ -1394,6 +1395,10 @@ class MainWindow(QMainWindow):
         self.playback_timer.setInterval(800)
         self.playback_timer.timeout.connect(self.advance_playback)
         self.trajectory_bounds: tuple[datetime, datetime] | None = None
+        # Sorted segment time boundaries permit quick SO6 traffic checks for any date/window.
+        self.traffic_start_times: list[datetime] = []
+        self.traffic_end_times: list[datetime] = []
+        self._active_sector_count = 0
         self.current_sector_name: str | None = None
         self._card_focus_scene_pos: QPointF | None = None
         self._card_reposition_timer = QTimer(self)
@@ -1410,7 +1415,7 @@ class MainWindow(QMainWindow):
         self.file_inputs: dict[str, QLineEdit] = {}
         self.file_requirement_labels: dict[str, QLabel] = {}
         self.browse_buttons: dict[str, QPushButton] = {}
-        self.setWindowTitle("")
+        self.setWindowTitle("Project 1: Trajectory, entries and sector demand")
         self.resize(1500, 940)
         self.build_ui()
         self.apply_style()
@@ -2218,6 +2223,11 @@ class MainWindow(QMainWindow):
 
         entry_layout.addLayout(entry_header)
 
+        inspector_hint = QLabel("Double-click a trajectory row to inspect the flight")
+        inspector_hint.setObjectName("hint")
+        inspector_hint.setAlignment(Qt.AlignmentFlag.AlignRight)
+        entry_layout.addWidget(inspector_hint)
+
         self.entry_table = QTableWidget()
         self.entry_table.setColumnCount(4)
         self.entry_table.setItemDelegate(EntryDetailsSelectionDelegate(self.entry_table))
@@ -2334,8 +2344,18 @@ class MainWindow(QMainWindow):
         # The calendar must cover the COS period, even without any trajectories.
         cos_dates = [record.date for record in opening_scheme_file.records]
         self.cos_dates_by_centre = {}
-        for record in opening_scheme_file.records:
-            self.cos_dates_by_centre.setdefault(record.acc_name, set()).add(record.date)
+        for period in self.airspace.opening_periods:
+            configuration = self.airspace.configurations.get(
+                (period.acc_name, period.configuration_name)
+            )
+            if configuration is None or not configuration.sector_names:
+                continue
+            days = self.cos_dates_by_centre.setdefault(period.acc_name, set())
+            # Opening periods may extend beyond midnight into the following day.
+            day = period.start.date()
+            while datetime.combine(day, datetime.min.time()) < period.end:
+                days.add(day)
+                day += timedelta(days=1)
         if cos_dates:
             first_day, last_day = min(cos_dates), max(cos_dates)
         elif opening_scheme_file.header is not None:
@@ -2357,6 +2377,8 @@ class MainWindow(QMainWindow):
         segment_days = Counter()
         first_segment = None
         last_segment = None
+        traffic_starts: list[datetime] = []
+        traffic_ends: list[datetime] = []
         for trajectory in self.trajectories:
             for segment in trajectory.segments:
                 segment_days[segment.date_begin] += 1
@@ -2366,6 +2388,11 @@ class MainWindow(QMainWindow):
                     first_segment = beginning
                 if last_segment is None or ending > last_segment:
                     last_segment = ending
+                if ending > beginning:
+                    traffic_starts.append(beginning)
+                    traffic_ends.append(ending)
+        self.traffic_start_times = sorted(traffic_starts)
+        self.traffic_end_times = sorted(traffic_ends)
         self.trajectory_bounds = (
             (first_segment, last_segment) if first_segment is not None else None
         )
@@ -2663,6 +2690,19 @@ class MainWindow(QMainWindow):
         start = self.selected_datetime()
         return start, start + timedelta(minutes=self.window_input.value())
 
+    def has_so6_traffic(self, start: datetime, end: datetime) -> bool:
+        """Whether any actual SO6 segment overlaps [start, end).
+
+        Sorted starts and ends let each check run in logarithmic time, without
+        scanning flights on every slider movement. An entry is not required:
+        an aircraft can already be inside a sector when the window begins.
+        """
+        if end <= start:
+            return False
+        begun = bisect_left(self.traffic_start_times, end)
+        finished = bisect_right(self.traffic_end_times, start)
+        return begun > finished
+
     def window_capacity(self, sector_name: str) -> float | None:
         """Scale the CSV hourly capacity to the selected Window (in minutes)."""
         hourly_capacity = self.capacity_by_sector.get(sector_name)
@@ -2698,19 +2738,11 @@ class MainWindow(QMainWindow):
             self.sector_table.setItem(
                 row, 2, centered_table_item(format_capacity(capacity))
             )
-        # If the chosen window has no entries in any visible sector, show only
-        # the geographic basemap, preserving the fitted sector-area bounds.
-        # While calculations are pending, keep any active sectors visible.
-        has_entries = self.entry_index is None
-        if self.entry_index is not None:
-            has_entries = any(
-                self.entry_index.count(
-                    self.sector_table.item(row, 0).text(), start, end
-                ) > 0
-                for row in range(self.sector_table.rowCount())
-                if self.sector_table.item(row, 0) is not None
-            )
-        self.sector_map.set_sector_overlays_visible(has_entries)
+        # Lack of entries is not lack of sectors or even lack of SO6 traffic.
+        # Never erase active sector shapes simply because no flight entered
+        # during the current window: the empty-state notice explains the gap.
+        self.sector_map.set_sector_overlays_visible(True)
+        self.update_overview_empty_message()
         self.update_sector_status_colors()
         self.update_selected_sector()
 
@@ -2813,7 +2845,7 @@ class MainWindow(QMainWindow):
         if (self.trajectory_bounds is not None and
                 (end <= self.trajectory_bounds[0] or
                  start > self.trajectory_bounds[1])):
-            window_description += "  ·  No SO6 traffic for this period"
+            window_description += "  ·  No traffic for this period"
         self.entry_window_label.setText(window_description)
         self.entry_table.setRowCount(len(sector_entries))
         for row, entry in enumerate(sector_entries):
@@ -3103,6 +3135,39 @@ class MainWindow(QMainWindow):
                 return reference
         return []
 
+    def update_overview_empty_message(self) -> None:
+        """Explain an empty map without confusing SO6 traffic with entries."""
+        if self.airspace is None:
+            return
+        moment = self.selected_datetime()
+        centre = self.centre_input.currentText()
+        acc_name = None if centre == "All centres" else centre
+        flight_level = self.flight_level_input.value()
+        day = moment.date()
+        if acc_name is None:
+            has_sectors_on_day = any(
+                day in days for days in self.cos_dates_by_centre.values()
+            )
+        else:
+            has_sectors_on_day = day in self.cos_dates_by_centre.get(acc_name, set())
+
+        if not has_sectors_on_day:
+            notice = "No sectors available on this date"
+        else:
+            if not self._active_sector_count:
+                notice = f"No active sectors at {moment:%H:%M} on this date"
+            elif self.sector_table.rowCount() == 0:
+                notice = f"No sectors available at FL{flight_level}"
+            else:
+                day_start = datetime.combine(day, datetime.min.time())
+                if not self.has_so6_traffic(day_start, day_start + timedelta(days=1)):
+                    notice = "Sectors are available, but there is no traffic on this date"
+                elif not self.has_so6_traffic(*self.window_bounds()):
+                    notice = "Traffic exists on this date, but not in the selected time window"
+                else:
+                    notice = None
+        self.sector_map.set_empty_message(notice)
+
     def refresh_active_sectors(self, *args) -> None:
         if self.airspace is None:
             return
@@ -3118,6 +3183,7 @@ class MainWindow(QMainWindow):
         acc_name = None if selected_centre == "All centres" else selected_centre
         flight_level = self.flight_level_input.value()
         active_sectors = self.airspace.active_sectors(moment, acc_name)
+        self._active_sector_count = len(active_sectors)
         visible_sectors = [
             sector
             for sector in active_sectors

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QHBoxLayout,
+    QLabel,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -102,6 +103,14 @@ class SectorMapSwitcher(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.stack)
+        # Persistent notice over both map modes. The map stays usable behind it.
+        self.empty_message_label = QLabel(self)
+        self.empty_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_message_label.setStyleSheet(styles.EMPTY_FL_LABEL_QSS)
+        self.empty_message_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self.empty_message_label.hide()
         map_2d.sector_clicked.connect(self.sector_clicked.emit)
         map_2d.view_changed.connect(self.view_changed.emit)
 
@@ -156,6 +165,34 @@ class SectorMapSwitcher(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._schedule_prewarm()
+        self.center_empty_message()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.center_empty_message()
+
+    def center_empty_message(self) -> None:
+        label = self.empty_message_label
+        if label.isHidden():
+            return
+        label.adjustSize()
+        label.move(
+            max(0, (self.width() - label.width()) // 2),
+            max(0, (self.height() - label.height()) // 2),
+        )
+
+    def set_empty_message(self, message: str | None) -> None:
+        """Show the same contextual notice in both 2D and 3D."""
+        # SectorMapView also has its own notice for standalone Flight Inspector.
+        # The switcher uses this shared overlay to avoid duplicate notices.
+        self.map_2d.empty_level_label.hide()
+        if message:
+            self.empty_message_label.setText(message)
+            self.empty_message_label.show()
+            self.center_empty_message()
+            self.empty_message_label.raise_()
+        else:
+            self.empty_message_label.hide()
 
     def _schedule_prewarm(self) -> None:
         # Do nothing on the Files page or before the first sector data arrives.
@@ -300,6 +337,7 @@ class SectorMapSwitcher(QWidget):
             sectors, flight_level, reference_sectors,
             no_sectors_on_day=no_sectors_on_day,
         )
+        self.map_2d.empty_level_label.hide()  # shared notice is managed above both views
         if self.map_3d is not None:
             self.map_3d.set_sectors(*self._last_sectors)
             self.map_3d.set_sector_overlays_visible(True)

@@ -8,7 +8,11 @@ from src.gui import MainWindow
 
 
 def main() -> None:
+    # Set a user-facing name for the application and its windows.
     app = QApplication(sys.argv)
+    app.setApplicationName("Project 1: Trajectory, entries and sector demand")
+    app.setApplicationDisplayName("Project 1: Trajectory, entries and sector demand")
+    app.setOrganizationName("PGTA")
 
     icon_path = Path(__file__).resolve().parent / "assets" / "app_icon.png"
     app.setWindowIcon(QIcon(str(icon_path)))

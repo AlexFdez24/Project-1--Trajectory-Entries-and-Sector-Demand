@@ -367,9 +367,19 @@ class _SceneCanvas(gl.GLViewWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        # Euler navigation keeps 'up' tied to the map rather than allowing roll.
+        self.opts["rotationMethod"] = "euler"
         self.setMouseTracking(True)
         self.setBackgroundColor(QColor(BACKGROUND_COLOR))
         self._press_position: QPointF | None = None
+
+    def orbit(self, azim: float, elev: float) -> None:
+        """Allow turning the view, but never rolling the ground upside down."""
+        # Clamp *before* orbiting so there is never a transient underside view.
+        # GLViewWidget normally permits negative elevations below the terrain.
+        current = float(self.opts["elevation"])
+        allowed_elev = max(10.0 - current, min(90.0 - current, elev))
+        super().orbit(azim, allowed_elev)
 
     def paintGL(self) -> None:
         # Translucent items switch depth writes off; restore it so the frame clear works.
