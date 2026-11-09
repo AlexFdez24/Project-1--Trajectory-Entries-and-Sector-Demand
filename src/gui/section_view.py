@@ -491,7 +491,7 @@ class SectionProfileView(QFrame):
         self.summary.setObjectName("hint")
         self.summary.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.summary, 1)
-        header.addWidget(QLabel("Corridor ±"))
+        header.addWidget(QLabel("Corridor width ±"))
         self.corridor_input = SectionSpinBox(self)
         self.corridor_input.setRange(1, 60)
         self.corridor_input.setValue(10)

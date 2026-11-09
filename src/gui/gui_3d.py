@@ -24,6 +24,8 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPalette,
+    QPolygonF,
     QVector3D,
     QVector4D,
 )
@@ -36,6 +38,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QStyle,
+    QStyleFactory,
+    QProxyStyle,
     QStyleOptionButton,
     QToolTip,
     QVBoxLayout,
@@ -68,6 +72,71 @@ from src.services.scene_3d import (
     prism_mesh,
     stack_layers,
 )
+
+class OptionsTriangleArrowStyle(QProxyStyle):
+    """Draw compact spin-box arrows consistently on Windows and macOS."""
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        up_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinUp,
+            QStyle.PrimitiveElement.PE_IndicatorArrowUp,
+        }
+        down_elements = {
+            QStyle.PrimitiveElement.PE_IndicatorSpinDown,
+            QStyle.PrimitiveElement.PE_IndicatorArrowDown,
+        }
+        if element not in up_elements and element not in down_elements:
+            return super().drawPrimitive(element, option, painter, widget)
+
+        rect = option.rect
+        cx, cy = rect.center().x(), rect.center().y()
+        half_w, half_h = 3, 2
+        if element in up_elements:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy + half_h),
+                QPointF(cx + half_w, cy + half_h),
+                QPointF(cx, cy - half_h),
+            ])
+        else:
+            points = QPolygonF([
+                QPointF(cx - half_w, cy - half_h),
+                QPointF(cx + half_w, cy - half_h),
+                QPointF(cx, cy + half_h),
+            ])
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#374151"))
+        painter.drawPolygon(points)
+        painter.restore()
+
+
+class OptionsSpinBox(QSpinBox):
+    """3D options selector with the same post-step selection fix as the header."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        base_style = QStyleFactory.create("Fusion")
+        if base_style is not None:
+            self.setStyle(OptionsTriangleArrowStyle(base_style))
+        editor = self.lineEdit()
+        if editor is not None:
+            palette = editor.palette()
+            palette.setColor(QPalette.ColorRole.Highlight, QColor("#ffffff"))
+            palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
+            editor.setPalette(palette)
+
+    def stepBy(self, steps: int) -> None:
+        super().stepBy(steps)
+        self._clear_arrow_focus()
+        # Windows may reselect the value after the native arrow click completes.
+        QTimer.singleShot(0, self._clear_arrow_focus)
+
+    def _clear_arrow_focus(self) -> None:
+        editor = self.lineEdit()
+        if editor is not None:
+            editor.deselect()
+
 
 class LightOptionsCheckBox(QCheckBox):
     """Keep the menu's checkbox indicators legible in dark OS themes.
@@ -720,32 +789,16 @@ class SectorMap3DView(QWidget):
         options_layout.addWidget(layers_title)
         self.all_levels_input = LightOptionsCheckBox("All levels")
         self.all_levels_input.setChecked(True)
-        self.all_levels_input.setToolTip(
-            "Also draw, in grey, the active sectors that do not reach the selected flight level."
-        )
         self.level_plane_input = LightOptionsCheckBox("FL plane")
         self.level_plane_input.setChecked(True)
-        self.level_plane_input.setToolTip("Show the selected flight level and the sector cut at it.")
         self.terrain_input = LightOptionsCheckBox("Terrain")
         self.terrain_input.setChecked(True)
-        self.terrain_input.setToolTip("Physical map tiles on the ground (needs internet).")
         self.traffic_input = LightOptionsCheckBox("Traffic")
         self.traffic_input.setChecked(True)
-        self.traffic_input.setToolTip(
-            "Aircraft positions (SO6) at the start of the window.\n"
-            "During Play they move continuously between time steps."
-        )
         self.trails_input = LightOptionsCheckBox("Trails")
         self.trails_input.setChecked(True)
-        self.trails_input.setToolTip(
-            f"Short line behind each aircraft: where it was in the last {TRAIL_SECONDS / 60:.0f} minutes."
-        )
         self.flights_input = LightOptionsCheckBox("Sector flights")
         self.flights_input.setChecked(True)
-        self.flights_input.setToolTip(
-            "Trajectories of the flights entering the selected sector in the window,\n"
-            "with their entry (green) and exit (red) points."
-        )
         for checkbox, flag in (
             (self.all_levels_input, "sectors"),
             (self.level_plane_input, "level"),
@@ -761,10 +814,9 @@ class SectorMap3DView(QWidget):
         vertical_row = QHBoxLayout()
         vertical_row.setSpacing(10)
         vertical_row.addWidget(QLabel("Vertical ×"))
-        self.vertical_scale_input = QSpinBox()
+        self.vertical_scale_input = OptionsSpinBox()
         self.vertical_scale_input.setRange(1, 60)
         self.vertical_scale_input.setValue(DEFAULT_VERTICAL_SCALE)
-        self.vertical_scale_input.setToolTip("Vertical exaggeration of the flight levels.")
         self.vertical_scale_input.valueChanged.connect(lambda _value: self.mark_dirty("scale"))
         vertical_row.addWidget(self.vertical_scale_input)
         vertical_row.addStretch()
@@ -778,19 +830,13 @@ class SectorMap3DView(QWidget):
         view_buttons.setSpacing(6)
         self.top_view_button = QPushButton("Top")
         self.top_view_button.setObjectName("mapButton")
-        self.top_view_button.setToolTip("Look straight down, north up.")
         self.top_view_button.clicked.connect(lambda: self.set_view_angle(90.0))
         self.tilted_view_button = QPushButton("Tilted")
         self.tilted_view_button.setObjectName("mapButton")
-        self.tilted_view_button.setToolTip("Oblique view from the south.")
         self.tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
         self.section_button = QPushButton("Section")
         self.section_button.setObjectName("mapButton")
         self.section_button.setCheckable(True)
-        self.section_button.setToolTip(
-            "Vertical section: click two points A and B on the ground to see the flight level\n"
-            "profile of the sectors and the traffic along that line. Click again to cancel."
-        )
         self.section_button.toggled.connect(self.section_mode_toggled)
         self.section_button.setStyleSheet(
             styles.SECTION_BUTTON_CHECKED_QSS
