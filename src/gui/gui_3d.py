@@ -184,6 +184,10 @@ ANIMATION_FILL = 0.92  # part of the playback interval used by the movement
 MAX_ANIMATED_STEP = timedelta(minutes=30)
 TRAIL_SECONDS = 180.0
 SCENE_HINT = "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
+# Zoom bounds relative to the distance of the automatic Fit camera.  In particular,
+# do not let wheel/trackpad zoom-out shrink the sectors into a distant sliver.
+MIN_ZOOM_DISTANCE_FACTOR = 0.50   # closest view: 2x the Fit magnification
+MAX_ZOOM_DISTANCE_FACTOR = 1.65   # farthest view: 1.65x the Fit distance
 
 
 
@@ -372,6 +376,34 @@ class _SceneCanvas(gl.GLViewWidget):
         self.setMouseTracking(True)
         self.setBackgroundColor(QColor(BACKGROUND_COLOR))
         self._press_position: QPointF | None = None
+        self.zoom_limits: tuple[float, float] | None = None
+
+    def set_zoom_reference(self, fit_distance: float) -> None:
+        """Set allowed zoom range from the current Fit (may change with sector area)."""
+        if not np.isfinite(fit_distance) or fit_distance <= 0:
+            return
+        self.zoom_limits = (
+            fit_distance * MIN_ZOOM_DISTANCE_FACTOR,
+            fit_distance * MAX_ZOOM_DISTANCE_FACTOR,
+        )
+        self._clamp_zoom()
+
+    def limited_distance(self, distance: float) -> float:
+        if self.zoom_limits is None:
+            return distance
+        minimum, maximum = self.zoom_limits
+        return max(minimum, min(maximum, distance))
+
+    def _clamp_zoom(self) -> None:
+        """Enforce bounds after Qt/pyqtgraph scroll handling (including trackpads)."""
+        previous = float(self.opts["distance"])
+        clamped = self.limited_distance(previous)
+        if clamped != previous:
+            self.setCameraPosition(distance=clamped)
+
+    def wheelEvent(self, event) -> None:
+        super().wheelEvent(event)
+        self._clamp_zoom()
 
     def orbit(self, azim: float, elev: float) -> None:
         """Keep mouse rotation upright at every zoom level.
@@ -880,6 +912,7 @@ class SectorMap3DView(QWidget):
         self.projection = None
         self.geometry_cache.clear()
         self.fitted_bounds = None
+        self.canvas.zoom_limits = None  # recompute bounds for the next sector dataset
         self.ground_key = None
         self.terrain_versions.clear()  # the texture placement depends on the projection
         for items in self.sector_items.values():
@@ -945,12 +978,12 @@ class SectorMap3DView(QWidget):
             self._card_camera_pending = False
 
     def zoom_in(self) -> None:
-        self.canvas.opts["distance"] /= 1.18
-        self.canvas.update()
+        distance = float(self.canvas.opts["distance"]) / 1.18
+        self.canvas.setCameraPosition(distance=self.canvas.limited_distance(distance))
 
     def zoom_out(self) -> None:
-        self.canvas.opts["distance"] *= 1.18
-        self.canvas.update()
+        distance = float(self.canvas.opts["distance"]) * 1.18
+        self.canvas.setCameraPosition(distance=self.canvas.limited_distance(distance))
 
     def set_view_angle(self, elevation: float) -> None:
         self.canvas.setCameraPosition(elevation=elevation, azimuth=-90.0)
@@ -1415,6 +1448,8 @@ class SectorMap3DView(QWidget):
         )
         if self.reserved_right_px:
             self._keep_3d_sectors_clear_of_card()
+        # Base the min/max zoom on the *final* Fit, including space for the card.
+        self.canvas.set_zoom_reference(float(self.canvas.opts["distance"]))
 
     def _sector_screen_bounds(self) -> tuple[float, float, float, float] | None:
         """Projected bounding box of primary-sector volumes in canvas pixels."""
