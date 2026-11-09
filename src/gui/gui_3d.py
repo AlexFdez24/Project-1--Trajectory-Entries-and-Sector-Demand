@@ -13,7 +13,7 @@ import numpy as np
 import pyqtgraph.opengl as gl
 from OpenGL import GL
 from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
-from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -395,15 +395,47 @@ class _SceneCanvas(gl.GLViewWidget):
         return max(minimum, min(maximum, distance))
 
     def _clamp_zoom(self) -> None:
-        """Enforce bounds after Qt/pyqtgraph scroll handling (including trackpads)."""
+        """Correct a camera distance outside the Fit-relative zoom range."""
         previous = float(self.opts["distance"])
         clamped = self.limited_distance(previous)
         if clamped != previous:
             self.setCameraPosition(distance=clamped)
 
+    def zoom_by_factor(self, factor: float) -> None:
+        """One bounded zoom operation shared by mouse, trackpad and toolbar."""
+        if not np.isfinite(factor) or factor <= 0:
+            return
+        current = float(self.opts["distance"])
+        self.setCameraPosition(distance=self.limited_distance(current * factor))
+
     def wheelEvent(self, event) -> None:
-        super().wheelEvent(event)
-        self._clamp_zoom()
+        """Constrain every mouse/trackpad scroll to the same distance bounds.
+
+        GLViewWidget's default Ctrl+wheel changes *fov*, not camera distance;
+        the toolbar cannot undo that change and the old distance clamp misses
+        it. Handle all wheel events ourselves, keeping fov unchanged.
+        """
+        angle = event.angleDelta()
+        delta = angle.y() or angle.x()
+        if not delta:
+            # Some high-resolution macOS trackpad events report pixel-only deltas.
+            pixels = event.pixelDelta()
+            delta = pixels.y() or pixels.x()
+        if delta:
+            self.zoom_by_factor(0.999 ** float(delta))
+        event.accept()
+
+    def event(self, event) -> bool:
+        """Apply the same limits to native macOS pinch-to-zoom gestures."""
+        if (event.type() == QEvent.Type.NativeGesture
+                and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture):
+            # Qt reports an incremental change in magnification, e.g. +0.03.
+            # Greater magnification means a *smaller* camera distance.
+            scale = max(0.05, 1.0 + float(event.value()))
+            self.zoom_by_factor(1.0 / scale)
+            event.accept()
+            return True
+        return super().event(event)
 
     def orbit(self, azim: float, elev: float) -> None:
         """Keep mouse rotation upright at every zoom level.
@@ -799,7 +831,7 @@ class SectorMap3DView(QWidget):
         self.flight_legend = QLabel(
             f"<span style='color:{ENTRY_COLOR}'>●</span> Entry &nbsp; "
             f"<span style='color:{EXIT_COLOR}'>●</span> Exit &nbsp; "
-            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Trajectory inside sector &nbsp; "
+            f"<span style='color:{FLIGHT_INSIDE_COLOR}'>━</span> Inside sector &nbsp; "
             f"<span style='color:{CONTEXT_STYLE.edge}'>■</span> Other levels"
         )
         self.flight_legend.setObjectName("hint")
@@ -978,12 +1010,10 @@ class SectorMap3DView(QWidget):
             self._card_camera_pending = False
 
     def zoom_in(self) -> None:
-        distance = float(self.canvas.opts["distance"]) / 1.18
-        self.canvas.setCameraPosition(distance=self.canvas.limited_distance(distance))
+        self.canvas.zoom_by_factor(1.0 / 1.18)
 
     def zoom_out(self) -> None:
-        distance = float(self.canvas.opts["distance"]) * 1.18
-        self.canvas.setCameraPosition(distance=self.canvas.limited_distance(distance))
+        self.canvas.zoom_by_factor(1.18)
 
     def set_view_angle(self, elevation: float) -> None:
         self.canvas.setCameraPosition(elevation=elevation, azimuth=-90.0)
