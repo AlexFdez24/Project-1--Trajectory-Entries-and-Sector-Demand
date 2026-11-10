@@ -13,9 +13,10 @@ import numpy as np
 import pyqtgraph.opengl as gl
 from OpenGL import GL
 from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
-from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
+    QInputDevice,
     QColor,
     QFont,
     QFontMetricsF,
@@ -29,7 +30,7 @@ from PySide6.QtGui import (
     QVector3D,
     QVector4D,
 )
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -47,6 +48,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from shapely.ops import polylabel, unary_union
+
+from .osm_basemap import (
+    OSM_ATTRIBUTION, OSM_ATTRIBUTION_STYLE,
+    enable_osm_disk_cache, osm_tile_request,
+)
 
 from .section_view import (
     SECTION_COLOR,
@@ -146,7 +152,11 @@ class OptionsSpinBox(QSpinBox):
             self.setStyle(OptionsTriangleArrowStyle(base_style))
         editor = self.lineEdit()
         if editor is not None:
-            editor.setStyle(OptionsNoCaretLineEditStyle(editor.style()))
+            # QProxyStyle takes ownership of its base. Create a fresh
+            # style to avoid reparenting QApplication's/widget's live style.
+            caret_style = OptionsNoCaretLineEditStyle(editor.style().name())
+            caret_style.setParent(editor)
+            editor.setStyle(caret_style)
             palette = editor.palette()
             palette.setColor(QPalette.ColorRole.Highlight, QColor("#ffffff"))
             palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
@@ -253,14 +263,13 @@ TRANSLUCENT_OPTIONS = {
     "glDepthMask": (GL.GL_FALSE,),
 }
 
-TILE_URL = (
-    "https://server.arcgisonline.com/ArcGIS/rest/services/"
-    "World_Physical_Map/MapServer/tile/{z}/{y}/{x}"
-)
 TILE_SIZE = 256
-TILE_MAX_ZOOM = 8
+TILE_MAX_ZOOM = 16  # Sharper tiles when the camera is close to the ground.
 TILE_MAX_PIXELS = 3072
-WIDE_TILE_MAX_PIXELS = 3072
+WIDE_TILE_MAX_PIXELS = 2048
+# Limit concurrent map area per request to avoid excessive public tile downloads.
+TILE_MAX_TILES = 48
+WIDE_TILE_MAX_TILES = 25
 
 # Upper limits of FL999 mean "unlimited": draw them up to FL660, the highest real limit.
 UNLIMITED_LEVEL = 999
@@ -270,7 +279,7 @@ DEFAULT_VERTICAL_SCALE = 10
 # Detailed tiles cover the sectors plus GROUND_MARGIN; below them a wide, coarser layer
 # (WIDE_GROUND_MARGIN times the sector area on each side) shows the surroundings like the 2D map.
 GROUND_MARGIN = 0.18
-WIDE_GROUND_MARGIN = 2.5
+WIDE_GROUND_MARGIN = 3.5
 MAX_GROUND_LATITUDE = 80.0
 TRAFFIC_LEAD = timedelta(minutes=8)
 # Playback: between two time steps the aircraft glide to their new position instead of jumping.
@@ -282,7 +291,7 @@ TRAIL_SECONDS = 180.0
 SCENE_HINT = "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
 # Zoom bounds relative to the distance of the automatic Fit camera.  In particular,
 # do not let wheel/trackpad zoom-out shrink the sectors into a distant sliver.
-MIN_ZOOM_DISTANCE_FACTOR = 0.50   # closest view: 2x the Fit magnification
+MIN_ZOOM_DISTANCE_FACTOR = 0.12   # closest view: ~8x the Fit magnification
 MAX_ZOOM_DISTANCE_FACTOR = 1.65   # farthest view: 1.65x the Fit distance
 
 
@@ -464,6 +473,7 @@ class _SceneCanvas(gl.GLViewWidget):
     clicked = Signal(QPointF)
     hovered = Signal(QPointF)
     left = Signal()
+    camera_changed = Signal()  # Zoom/pan/rotation: request sharper tiles after a debounce.
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -473,6 +483,22 @@ class _SceneCanvas(gl.GLViewWidget):
         self.setBackgroundColor(QColor(BACKGROUND_COLOR))
         self._press_position: QPointF | None = None
         self.zoom_limits: tuple[float, float] | None = None
+        self.osm_attribution = QLabel(OSM_ATTRIBUTION, self)
+        self.osm_attribution.setOpenExternalLinks(True)
+        self.osm_attribution.setStyleSheet(OSM_ATTRIBUTION_STYLE)
+        self.osm_attribution.adjustSize()
+        self.position_osm_attribution()
+
+    def position_osm_attribution(self) -> None:
+        label = self.osm_attribution
+        label.move(max(5, self.width() - label.width() - 8),
+                   max(5, self.height() - label.height() - 8))
+        label.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.position_osm_attribution()
+        self.camera_changed.emit()
 
     def set_zoom_reference(self, fit_distance: float) -> None:
         """Set allowed zoom range from the current Fit (may change with sector area)."""
@@ -502,7 +528,10 @@ class _SceneCanvas(gl.GLViewWidget):
         if not np.isfinite(factor) or factor <= 0:
             return
         current = float(self.opts["distance"])
-        self.setCameraPosition(distance=self.limited_distance(current * factor))
+        distance = self.limited_distance(current * factor)
+        if abs(distance - current) > 1e-8:
+            self.setCameraPosition(distance=distance)
+            self.camera_changed.emit()
 
     def wheelEvent(self, event) -> None:
         """Constrain every mouse/trackpad scroll to the same distance bounds.
@@ -511,14 +540,29 @@ class _SceneCanvas(gl.GLViewWidget):
         the toolbar cannot undo that change and the old distance clamp misses
         it. Handle all wheel events ourselves, keeping fov unchanged.
         """
-        angle = event.angleDelta()
-        delta = angle.y() or angle.x()
-        if not delta:
-            # Some high-resolution macOS trackpad events report pixel-only deltas.
-            pixels = event.pixelDelta()
-            delta = pixels.y() or pixels.x()
-        if delta:
-            self.zoom_by_factor(0.999 ** float(delta))
+        # A physical mouse normally reports 120 angle units per notch; a
+        # macOS trackpad can supply only a few *pixels* per event. Applying
+        # the same tiny per-unit factor to both made the trackpad appear inert.
+        pixels = event.pixelDelta()
+        angles = event.angleDelta()
+        device = event.device()
+        is_trackpad = (
+            device is not None
+            and device.type() == QInputDevice.DeviceType.TouchPad
+        )
+        # On both Windows and macOS, a physical mouse wheel is measured by
+        # angleDelta (120 units/notch); using macOS' optional pixelDelta for
+        # that same event previously changed its sensitivity dramatically.
+        if is_trackpad and (pixels.y() or pixels.x()):
+            steps = float(pixels.y() or pixels.x()) / 24.0
+        elif angles.y() or angles.x():
+            steps = float(angles.y() or angles.x()) / 120.0
+        else:
+            # Qt can supply a pixel-only wheel/gesture on either OS.
+            steps = float(pixels.y() or pixels.x()) / 24.0
+        if steps:
+            # Identical 18%-per-step zoom used by the +/- toolbar buttons.
+            self.zoom_by_factor(1.18 ** (-steps))
         event.accept()
 
     def event(self, event) -> bool:
@@ -556,6 +600,7 @@ class _SceneCanvas(gl.GLViewWidget):
 
         if allowed_azim or allowed_elev:
             super().orbit(allowed_azim, allowed_elev)
+            self.camera_changed.emit()
 
     def paintGL(self) -> None:
         # Translucent items switch depth writes off; restore it so the frame clear works.
@@ -575,6 +620,7 @@ class _SceneCanvas(gl.GLViewWidget):
             difference = position - getattr(self, "mousePos", position)
             self.mousePos = position
             self.pan(difference.x(), difference.y(), 0, relative="view-upright")
+            self.camera_changed.emit()
             return
         super().mouseMoveEvent(event)
 
@@ -607,19 +653,23 @@ class _SceneCanvas(gl.GLViewWidget):
 
 # ==================================================================================================
 # Class: _TerrainTiles
-# Description: Downloads the same physical map tiles as the 2D map and stitches the ones covering
+# Description: Downloads OpenStreetMap tiles as the 2D map and stitches the ones covering
 #              the scene into a single image, used as the texture of the ground.
 # ==================================================================================================
 class _TerrainTiles(QObject):
     changed = Signal()
 
-    def __init__(self, max_pixels: int, parent=None) -> None:
+    def __init__(self, max_pixels: int, max_tiles: int, cache_name: str, parent=None) -> None:
         super().__init__(parent)
         self.max_pixels = max_pixels
+        self.max_tiles = max_tiles
+        self._is_shutting_down = False
         self.network = QNetworkAccessManager(self)
+        enable_osm_disk_cache(self.network, cache_name)
         self.cache: dict[tuple[int, int, int], QImage] = {}
         self.pending: dict[QNetworkReply, tuple[int, int, int]] = {}
         self.requested: set[tuple[int, int, int]] = set()
+        self.queue: list[tuple[int, int, int]] = []
         self.area: tuple[int, int, int, int, int] | None = None
         self.image: QImage | None = None
         self.tiles_drawn = 0
@@ -639,14 +689,20 @@ class _TerrainTiles(QObject):
 
     def request(self, left: float, top: float, right: float, bottom: float) -> None:
         """Covers the normalised Mercator rectangle with the most detailed zoom that fits."""
+        if self._is_shutting_down:
+            return
         zoom = TILE_MAX_ZOOM
-        while zoom > 1 and max(right - left, bottom - top) * TILE_SIZE * 2 ** zoom > self.max_pixels:
+        while True:
+            tiles = 2 ** zoom
+            x0 = max(0, min(tiles - 1, int(left * tiles)))
+            y0 = max(0, min(tiles - 1, int(top * tiles)))
+            x1 = max(0, min(tiles - 1, int(right * tiles)))
+            y1 = max(0, min(tiles - 1, int(bottom * tiles)))
+            count = max(0, x1 - x0 + 1) * max(0, y1 - y0 + 1)
+            too_large = count * TILE_SIZE * TILE_SIZE > self.max_pixels ** 2
+            if zoom <= 1 or (not too_large and count <= self.max_tiles):
+                break
             zoom -= 1
-        tiles = 2 ** zoom
-        x0 = max(0, int(left * tiles))
-        y0 = max(0, int(top * tiles))
-        x1 = min(tiles - 1, int(right * tiles))
-        y1 = min(tiles - 1, int(bottom * tiles))
         area = (zoom, x0, y0, x1, y1)
         if area == self.area:
             return
@@ -658,25 +714,39 @@ class _TerrainTiles(QObject):
         self.image.fill(Qt.GlobalColor.transparent)
         self.tiles_drawn = 0
         self.version += 1
+        self.queue = []
         for x in range(x0, x1 + 1):
             for y in range(y0, y1 + 1):
                 key = (zoom, x, y)
                 if key in self.cache:
                     self._draw(key, self.cache[key])
                 elif key not in self.requested:
-                    self._download(key)
+                    self.queue.append(key)
+        self._request_next()
         self.changed.emit()
+
+    def _request_next(self) -> None:
+        if self._is_shutting_down:
+            return
+        # At most six in-flight requests for this texture; do not bulk fetch
+        # tiles outside the user-visible area or queue obsolete camera views.
+        while len(self.pending) < 6 and self.queue:
+            key = self.queue.pop(0)
+            if key not in self.requested:
+                self._download(key)
 
     def _download(self, key: tuple[int, int, int]) -> None:
         zoom, x, y = key
-        request = QNetworkRequest(QUrl(TILE_URL.format(z=zoom, x=x, y=y)))
-        request.setRawHeader(b"User-Agent", b"PGTA-Trajectory-Sector-Demand/1.0")
+        request = osm_tile_request(zoom, x, y)
         reply = self.network.get(request)
         self.pending[reply] = key
         self.requested.add(key)
         reply.finished.connect(lambda r=reply: self._finished(r))
 
     def _finished(self, reply: QNetworkReply) -> None:
+        if self._is_shutting_down:
+            reply.deleteLater()
+            return
         key = self.pending.pop(reply, None)
         if key is not None:
             self.requested.discard(key)
@@ -685,9 +755,34 @@ class _TerrainTiles(QObject):
                 bytes(reply.readAll())
             ):
                 self.cache[key] = image
+                # Bound decoded in-memory images; Qt's disk cache is persistent.
+                if len(self.cache) > 256:
+                    oldest = next(iter(self.cache))
+                    del self.cache[oldest]
                 if self._draw(key, image):
                     self._notify.start()
         reply.deleteLater()
+        self._request_next()
+
+    def shutdown(self) -> None:
+        """Cancel network I/O before Qt tears down the OpenGL canvas."""
+        if self._is_shutting_down:
+            return
+        self._is_shutting_down = True
+        self._notify.stop()
+        self.queue.clear()
+        for reply in tuple(self.pending):
+            try:
+                reply.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                reply.abort()
+                reply.deleteLater()
+            except RuntimeError:
+                pass
+        self.pending.clear()
+        self.requested.clear()
 
     def _draw(self, key: tuple[int, int, int], tile: QImage) -> bool:
         if self.area is None or self.image is None:
@@ -734,6 +829,7 @@ class SectorMap3DView(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.state = _ViewState()
+        self._is_shutting_down = False
         self.projection: SceneProjection | None = None
         self.geometry_cache: dict[str, _SectorGeometry] = {}
         self.sector_items: dict[str, _SectorItems] = {}
@@ -753,6 +849,10 @@ class SectorMap3DView(QWidget):
         self.flight_count = 0
         self.ground_key: tuple | None = None
         self.terrain_versions: dict[int, int] = {}
+        self.terrain_camera_timer = QTimer(self)
+        self.terrain_camera_timer.setSingleShot(True)
+        self.terrain_camera_timer.setInterval(220)
+        self.terrain_camera_timer.timeout.connect(self.refresh_visible_terrain)
 
         self.update_timer = QTimer(self)
         self.update_timer.setSingleShot(True)
@@ -779,8 +879,12 @@ class SectorMap3DView(QWidget):
 
         self.build_ui()
         self.build_scene()
-        self.terrain_wide = _TerrainTiles(WIDE_TILE_MAX_PIXELS, self)
-        self.terrain = _TerrainTiles(TILE_MAX_PIXELS, self)
+        self.terrain_wide = _TerrainTiles(
+            WIDE_TILE_MAX_PIXELS, WIDE_TILE_MAX_TILES, "3d-wide", self
+        )
+        self.terrain = _TerrainTiles(
+            TILE_MAX_PIXELS, TILE_MAX_TILES, "3d-detail", self
+        )
         # Drawn in this order: the coarse wide layer first, the detailed one on top.
         self.terrain_layers = [
             (self.terrain_wide, self.terrain_wide_item),
@@ -788,6 +892,36 @@ class SectorMap3DView(QWidget):
         ]
         for tiles, _ in self.terrain_layers:
             tiles.changed.connect(self.update_terrain_texture)
+        self.canvas.camera_changed.connect(self.terrain_camera_timer.start)
+
+    def shutdown(self) -> None:
+        """Quiesce drawing and downloads before the OpenGL widget is deleted."""
+        if self._is_shutting_down:
+            return
+        self._is_shutting_down = True
+        for timer in (
+            self._card_camera_timer, self.terrain_camera_timer,
+            self.update_timer, self.hover_timer, self.animation_timer,
+        ):
+            timer.stop()
+        self.animation = None
+        if self.section_window is not None:
+            self.set_section_window(False)
+        self.terrain.shutdown()
+        self.terrain_wide.shutdown()
+        self.canvas.setUpdatesEnabled(False)
+        # Free pyqtgraph's scene references while its GL context is still
+        # alive, on the GUI thread (Qt's QOpenGLWidget cleanup requirement).
+        # The QOpenGLWidget itself is destroyed synchronously by the switcher.
+        canvas = self.canvas
+        if canvas.isValid():
+            canvas.makeCurrent()
+            try:
+                for item in tuple(canvas.items):
+                    canvas.removeItem(item)
+            finally:
+                canvas.doneCurrent()
+        canvas.hide()
 
     # ------------------------------------------------------------------
     # Widgets
@@ -818,7 +952,8 @@ class SectorMap3DView(QWidget):
         self.all_levels_input.setChecked(True)
         self.level_plane_input = LightOptionsCheckBox("FL plane")
         self.level_plane_input.setChecked(True)
-        self.terrain_input = LightOptionsCheckBox("Terrain")
+        self.terrain_input = LightOptionsCheckBox("OpenStreetMap")
+        self.terrain_input.setToolTip("OpenStreetMap cartography on the ground (internet needed for uncached areas).")
         self.terrain_input.setChecked(True)
         self.traffic_input = LightOptionsCheckBox("Traffic")
         self.traffic_input.setChecked(True)
@@ -1069,6 +1204,12 @@ class SectorMap3DView(QWidget):
         if pixels == self.reserved_right_px:
             return
         self.reserved_right_px = pixels
+        if not pixels:
+            # Closing the overlay must preserve the user's current camera,
+            # especially its wheel/trackpad zoom and chosen orbit angle.
+            self._card_camera_timer.stop()
+            self._card_camera_pending = False
+            return
         self._card_camera_pending = True
         # Switching pages may not have laid out the OpenGL canvas yet.
         # Reframe on the next GUI tick using its final viewport dimensions.
@@ -1444,11 +1585,62 @@ class SectorMap3DView(QWidget):
         )
 
         if self.terrain_input.isChecked():
-            for (tiles, _), area in zip(self.terrain_layers, (wide, rectangle)):
-                left, right, north, south = area[0], area[2], area[3], area[1]
-                mx, my = projection.to_mercator(np.array([left, right]), np.array([north, south]))
-                tiles.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
+            left, min_y, right, max_y = wide
+            mx, my = projection.to_mercator(
+                np.array([left, right]), np.array([max_y, min_y])
+            )
+            self.terrain_wide.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
+            self.refresh_visible_terrain()
         self.update_terrain_texture()
+
+    def refresh_visible_terrain(self) -> None:
+        """Show crisp OSM cartography in the current *visible* 3D footprint.
+
+        A full-region texture cannot scale to street-level detail without
+        downloading thousands of tiles. The coarse background remains under
+        this focused layer, which follows the user's camera after zoom/pan.
+        """
+        if not self.terrain_input.isChecked() or self.projection is None:
+            return
+        rectangle = self.wide_ground_rectangle()
+        if rectangle is None or self.canvas.width() <= 0 or self.canvas.height() <= 0:
+            return
+        min_x, min_y, max_x, max_y = rectangle
+        hits: list[tuple[float, float]] = []
+        width = max(1, self.canvas.width())
+        height = max(1, self.canvas.height())
+        # Sample the screen instead of assuming a fixed geographic rectangle.
+        # This automatically follows all mouse/trackpad pan and zoom actions.
+        for fraction_y in (0.0, 0.25, 0.5, 0.75, 1.0):
+            for fraction_x in (0.0, 0.25, 0.5, 0.75, 1.0):
+                try:
+                    origin, direction = self.canvas.ray(
+                        QPointF(fraction_x * width, fraction_y * height)
+                    )
+                    point = ground_point(origin, direction, 0.0)
+                except (RuntimeError, ValueError, ZeroDivisionError):
+                    # GL camera matrices may not be available before first show.
+                    point = None
+                if point is not None and all(np.isfinite(value) for value in point):
+                    hits.append((float(point[0]), float(point[1])))
+        if len(hits) >= 4:
+            xs = [point[0] for point in hits]
+            ys = [point[1] for point in hits]
+            # A little overlap prevents seams while the camera moves.
+            margin_x = max((max(xs) - min(xs)) * 0.08, 1.0)
+            margin_y = max((max(ys) - min(ys)) * 0.08, 1.0)
+            left = max(min_x, min(xs) - margin_x)
+            right = min(max_x, max(xs) + margin_x)
+            bottom = max(min_y, min(ys) - margin_y)
+            top = min(max_y, max(ys) + margin_y)
+        else:
+            left, bottom, right, top = rectangle
+        if right <= left or top <= bottom:
+            return
+        mx, my = self.projection.to_mercator(
+            np.array([left, right]), np.array([top, bottom])
+        )
+        self.terrain.request(float(mx[0]), float(my[0]), float(mx[1]), float(my[1]))
 
     def update_terrain_texture(self) -> None:
         for tiles, item in self.terrain_layers:
@@ -1553,6 +1745,7 @@ class SectorMap3DView(QWidget):
             self._keep_3d_sectors_clear_of_card()
         # Base the min/max zoom on the *final* Fit, including space for the card.
         self.canvas.set_zoom_reference(float(self.canvas.opts["distance"]))
+        self.terrain_camera_timer.start()
 
     def _sector_screen_bounds(self) -> tuple[float, float, float, float] | None:
         """Projected bounding box of primary-sector volumes in canvas pixels."""

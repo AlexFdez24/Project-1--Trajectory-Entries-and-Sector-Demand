@@ -1,13 +1,13 @@
 from src.gui import styles
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timedelta
-from math import atan, exp, log, pi, radians, tan
+from math import atan, ceil, exp, floor, log, log2, pi, radians, tan
 from pathlib import Path
 from PySide6.QtCore import QThread, QLocale
-from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen, QPainterPath, QPixmap, QPolygonF, QTransform
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
+from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QInputDevice, QPainter, QPalette, QPen, QPainterPath, QPixmap, QPolygonF, QTransform
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -57,6 +57,10 @@ from src.services.analysis_features import (
     segment_endpoints,
 )
 from .map_switcher import SectorMapSwitcher
+from .osm_basemap import (
+    OSM_ATTRIBUTION, OSM_ATTRIBUTION_STYLE,
+    enable_osm_disk_cache, osm_tile_request,
+)
 from .gui_analysis import (
     ConfigurationTimeline, FlightInspectorDialog, HotspotExplorerDialog,
 )
@@ -291,7 +295,12 @@ class SectorMapView(QGraphicsView):
     sector_clicked = Signal(str)
     view_changed = Signal()
     TILE_SIZE = 256
-    TILE_ZOOM = 6
+    TILE_ZOOM = 6  # Coordinate reference only: rendered OSM zoom varies with the view.
+    MIN_TILE_ZOOM = 2
+    MAX_TILE_ZOOM = 17
+    MAX_VISIBLE_TILES = 144
+    MAX_TILE_REQUESTS = 8
+    MAX_MEMORY_TILES = 280
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.map_scene = QGraphicsScene(self)
@@ -299,7 +308,20 @@ class SectorMapView(QGraphicsView):
         world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
         self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        # Navigation is handled by the view, rather than by graphics items.
+        # This allows dragging even when the initial point is on a sector.
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        self._pan_origin: QPoint | None = None
+        self._pan_previous: QPoint | None = None
+        self._pan_dragging = False
+        self._is_shutting_down = False
+        self._tile_refresh_timer = QTimer(self)
+        self._tile_refresh_timer.setSingleShot(True)
+        self._tile_refresh_timer.setInterval(55)
+        self._tile_refresh_timer.timeout.connect(self.load_visible_tiles)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#b8c8b0")))
@@ -312,6 +334,15 @@ class SectorMapView(QGraphicsView):
             styles.EMPTY_FL_LABEL_QSS
         )
         self.empty_level_label.hide()
+        self.empty_level_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        # Keep OSM attribution fixed to the viewport, including during panning.
+        self.osm_attribution = QLabel(OSM_ATTRIBUTION, self.viewport())
+        self.osm_attribution.setOpenExternalLinks(True)
+        self.osm_attribution.setStyleSheet(OSM_ATTRIBUTION_STYLE)
+        self.osm_attribution.adjustSize()
+        self.position_osm_attribution()
         self.track_items: list[QGraphicsItem] = []
         self.inspector_mode = False  # Only the Flight Inspector uses the distinct route palette.
         self.sector_items: dict[str, list[QGraphicsPolygonItem]] = {}
@@ -325,10 +356,14 @@ class SectorMapView(QGraphicsView):
         # Pixels kept free at the right of the map while the sector card is open.
         self.reserved_right_px = 0
         self.last_click_scene_pos: QPointF | None = None
-        self.tile_cache: dict[tuple[int, int, int], QPixmap] = {}
-        self.tile_items = {}
-        self.pending_tiles = {}
+        self.tile_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
+        self.tile_items: dict[tuple[int, int, int], QGraphicsItem] = {}
+        self.pending_tiles: dict[QNetworkReply, tuple[int, int, int]] = {}
+        self.visible_tile_keys: set[tuple[int, int, int]] = set()
+        self.active_tile_zoom: int | None = None
+        self.tile_queue: list[tuple[int, int, int]] = []
         self.network = QNetworkAccessManager(self)
+        enable_osm_disk_cache(self.network, "2d")
         self.network.setProxy(
             QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
         )
@@ -339,8 +374,21 @@ class SectorMapView(QGraphicsView):
             lambda _: self.viewport_changed()
         )
 
+    def position_osm_attribution(self) -> None:
+        label = self.osm_attribution
+        # Bottom right like a normal web map. Move left of an open card so
+        # the required attribution always remains visible and clickable.
+        right = 8 + getattr(self, "reserved_right_px", 0)
+        label.move(max(5, self.viewport().width() - label.width() - right),
+                   max(5, self.viewport().height() - label.height() - 8))
+        label.raise_()
+
     def viewport_changed(self) -> None:
-        self.load_visible_tiles()
+        if self._is_shutting_down:
+            return
+        # While dragging/scrolling, group rapid updates into one tile fetch.
+        # Drawing the cached image continues smoothly between requests.
+        self._tile_refresh_timer.start()
         self.center_empty_level_message()
         self.view_changed.emit()
 
@@ -354,11 +402,100 @@ class SectorMapView(QGraphicsView):
         self.empty_level_label.move(max(0, x), max(0, y))
         self.empty_level_label.raise_()
 
+    def _pan_by_pixels(self, dx: int, dy: int) -> None:
+        """Move the map in screen pixels, regardless of its current zoom."""
+        if dx:
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - int(dx))
+        if dy:
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() - int(dy))
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            # Keep the point in scene coordinates: it remains valid after zoom/pan.
-            self.last_click_scene_pos = self.mapToScene(event.position().toPoint())
+            point = event.position().toPoint()
+            self._pan_origin = self._pan_previous = point
+            self._pan_dragging = False
+            self.last_click_scene_pos = self.mapToScene(point)
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._pan_origin is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            point = event.position().toPoint()
+            if not self._pan_dragging:
+                threshold = QApplication.startDragDistance()
+                if (point - self._pan_origin).manhattanLength() < threshold:
+                    event.accept()
+                    return
+                self._pan_dragging = True
+            delta = point - self._pan_previous
+            self._pan_previous = point
+            self._pan_by_pixels(delta.x(), delta.y())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._pan_origin is not None:
+            was_dragging = self._pan_dragging
+            self._pan_origin = self._pan_previous = None
+            self._pan_dragging = False
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            if not was_dragging and self.overlays_visible:
+                # Select on release rather than on press: clicking selects a
+                # sector, but dragging from the sector pans the map normally.
+                for item in self.items(event.position().toPoint()):
+                    if isinstance(item, SectorPolygonItem):
+                        self.sector_clicked.emit(item.sector_name)
+                        break
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _zoom_by_steps(self, steps: float, anchor: QPoint | None = None) -> None:
+        """Zoom about the pointer, keeping its geographic location stationary."""
+        # Keep the existing toolbar range, including for trackpad pinches.
+        target = max(-4.0, min(28.0, self.zoom_level + float(steps)))
+        change = target - self.zoom_level
+        if abs(change) < 1e-6:
+            return
+        self.zoom_level = target
+        if anchor is None:
+            anchor = self.viewport().rect().center()
+        before = self.mapToScene(anchor)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.scale(1.18 ** change, 1.18 ** change)
+        after = self.mapToScene(anchor)
+        centre = self.mapToScene(self.viewport().rect().center())
+        self.centerOn(centre + before - after)
+        self.viewport_changed()
+
+    def _handle_native_pinch(self, event) -> bool:
+        if (event.type() != QEvent.Type.NativeGesture
+                or event.gestureType() != Qt.NativeGestureType.ZoomNativeGesture):
+            return False
+        # Native macOS two-finger pinch zooms at the gesture position.
+        magnification = max(0.05, 1.0 + float(event.value()))
+        self._zoom_by_steps(
+            log(magnification) / log(1.18), event.position().toPoint()
+        )
+        event.accept()
+        return True
+
+    def viewportEvent(self, event) -> bool:
+        if self._handle_native_pinch(event):
+            return True
+        return super().viewportEvent(event)
+
+    def event(self, event) -> bool:
+        # Qt may deliver native gestures to either the viewport or the view,
+        # depending on macOS/PySide6 version and which widget has focus.
+        if self._handle_native_pinch(event):
+            return True
+        return super().event(event)
 
     def coordinate_degrees(self, longitude: float, latitude: float) -> tuple[float, float]:
         lon = float(longitude) / 60.0
@@ -600,8 +737,7 @@ class SectorMapView(QGraphicsView):
             bounds = bounds.united(item.sceneBoundingRect())
         if not bounds.isEmpty():
             self.map_rect = bounds.adjusted(-20, -20, 20, 20)
-        self.load_background_tiles(self.map_rect)
-        self.fit_to_sectors()
+        self.fit_to_sectors()  # Fetch just the Flight Inspector viewport at its final scale.
         if self.inspector_mode:
             self.position_inspector_sector_label(trajectory, entry)
 
@@ -779,7 +915,8 @@ class SectorMapView(QGraphicsView):
             # The loaded data contains no sector geometry at this flight level.
             self.map_rect = self.europe_rect()
 
-        self.load_background_tiles(self.map_rect)
+        # Do not preload the entire sector footprint: only fetch tiles actually
+        # visible at the camera's current zoom after fit_to_sectors().
 
         label_candidates = []
         for sector, geometry in sector_geometries:
@@ -831,67 +968,175 @@ class SectorMapView(QGraphicsView):
         # The default view and Fit now use the same rectangle, even if there
         # are no polygons in the current window.
         self.fit_to_sectors()
+    def tile_zoom_for_view(self) -> int:
+        """Choose map detail so a 256px OSM tile never gets upscaled.
+
+        Sector polygons remain in the unchanged zoom-6 Mercator coordinate
+        system. The map tile imagery alone changes resolution and scale.
+        Using devicePixelRatioF also keeps the map sharp on Retina displays.
+        """
+        device_pixels = max(1.0, float(self.viewport().devicePixelRatioF()))
+        display_scale = max(1e-6, abs(self.transform().m11())) * device_pixels
+        detail = self.TILE_ZOOM + ceil(log2(display_scale))
+        return max(self.MIN_TILE_ZOOM, min(self.MAX_TILE_ZOOM, detail))
+
+    def _tile_span(self, zoom: int) -> float:
+        return self.TILE_SIZE * (2.0 ** (self.TILE_ZOOM - zoom))
+
+    def _visible_tile_set(self, rect: QRectF, zoom: int) -> set[tuple[int, int, int]]:
+        """Only the viewport; no large preloading beyond the visible map."""
+        span = self._tile_span(zoom)
+        max_index = (1 << zoom) - 1
+        x0 = max(0, min(max_index, floor(rect.left() / span)))
+        x1 = max(0, min(max_index, floor(rect.right() / span)))
+        y0 = max(0, min(max_index, floor(rect.top() / span)))
+        y1 = max(0, min(max_index, floor(rect.bottom() / span)))
+        if rect.right() < 0 or rect.bottom() < 0:
+            return set()
+        if rect.left() >= self.TILE_SIZE * (1 << self.TILE_ZOOM):
+            return set()
+        if rect.top() >= self.TILE_SIZE * (1 << self.TILE_ZOOM):
+            return set()
+        return {(zoom, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+
     def load_background_tiles(self, rect: QRectF) -> None:
-        z = self.TILE_ZOOM
-        max_tile = (2 ** z) - 1
-        x0 = max(0, int(rect.left() // self.TILE_SIZE) - 1)
-        x1 = min(max_tile, int(rect.right() // self.TILE_SIZE) + 1)
-        y0 = max(0, int(rect.top() // self.TILE_SIZE) - 1)
-        y1 = min(max_tile, int(rect.bottom() // self.TILE_SIZE) + 1)
-        tile_count = (x1 - x0 + 1) * (y1 - y0 + 1)
-        if tile_count > 420:
-            return
-        for x in range(x0, x1 + 1):
-            for y in range(y0, y1 + 1):
-                self.add_tile(z, x, y)
+        """Draw cached map tiles and queue only those visible at the new zoom."""
+        zoom = self.tile_zoom_for_view()
+        keys = self._visible_tile_set(rect, zoom)
+        while zoom > self.MIN_TILE_ZOOM and len(keys) > self.MAX_VISIBLE_TILES:
+            zoom -= 1
+            keys = self._visible_tile_set(rect, zoom)
+
+        # Prefetch one surrounding ring at the current detail level. This
+        # prevents blank strips while the user drags the map, without fetching
+        # a large region or reducing the resolution of the visible viewport.
+        padding = self._tile_span(zoom)
+        nearby = self._visible_tile_set(
+            rect.adjusted(-padding, -padding, padding, padding), zoom
+        )
+        if len(nearby) <= self.MAX_VISIBLE_TILES:
+            keys = nearby
+
+        self.active_tile_zoom = zoom
+        self.visible_tile_keys = keys
+        # Preserve the preceding zoom as a temporary fallback while sharper
+        # tiles arrive; never accumulate a stack of obsolete zoom levels.
+        obsolete_levels = {key[0] for key in self.tile_items if key[0] != zoom}
+        previous_zoom = min(obsolete_levels, key=lambda level: abs(level - zoom)) if obsolete_levels else None
+        for key, item in list(self.tile_items.items()):
+            if key[0] == zoom and key not in keys:
+                self.map_scene.removeItem(item)
+                del self.tile_items[key]
+            elif key[0] != zoom:
+                if key[0] != previous_zoom or not item.sceneBoundingRect().intersects(rect):
+                    self.map_scene.removeItem(item)
+                    del self.tile_items[key]
+                else:
+                    item.setZValue(-120)
+
+        for key in keys:
+            pixmap = self.tile_cache.get(key)
+            if pixmap is not None:
+                self.tile_cache.move_to_end(key)
+                self.place_tile(key, pixmap)
+
+        center_x = rect.center().x()
+        center_y = rect.center().y()
+        span = self._tile_span(zoom)
+        self.tile_queue = sorted(
+            (key for key in keys if key not in self.tile_cache
+             and key not in self.pending_tiles.values()),
+            key=lambda key: ((key[1] + 0.5) * span - center_x) ** 2
+                           + ((key[2] + 0.5) * span - center_y) ** 2,
+        )
+        self._discard_old_tiles_if_complete()
+        self._request_next_tiles()
+
     def load_visible_tiles(self) -> None:
+        if self._is_shutting_down:
+            return
         if self.viewport().width() <= 0 or self.viewport().height() <= 0:
             return
         visible = self.mapToScene(self.viewport().rect()).boundingRect()
         self.load_background_tiles(visible)
-    def add_tile(self, z: int, x: int, y: int) -> None:
-        key = (z, x, y)
-        if key in self.tile_cache:
-            self.place_tile(key, self.tile_cache[key])
+
+    def _request_next_tiles(self) -> None:
+        """Limit concurrent requests; panning replaces the old request queue."""
+        if self._is_shutting_down:
             return
-        if key in self.pending_tiles.values():
-            return
-        if key in self.pending_tiles.values():
-            return
-        url = QUrl(
-            f"https://server.arcgisonline.com/ArcGIS/rest/services/"
-            f"World_Physical_Map/MapServer/tile/{z}/{y}/{x}"
-        )
-        request = QNetworkRequest(url)
-        request.setRawHeader(
-            b"User-Agent",
-            b"PGTA-Trajectory-Sector-Demand/1.0",
-        )
-        reply = self.network.get(request)
-        self.pending_tiles[reply] = key
-        reply.finished.connect(lambda r=reply: self.tile_finished(r))
-    def tile_finished(self, reply) -> None:
-        key = self.pending_tiles.pop(reply, None)
-        if key is None:
+        while len(self.pending_tiles) < self.MAX_TILE_REQUESTS and self.tile_queue:
+            key = self.tile_queue.pop(0)
+            if key not in self.visible_tile_keys or key in self.tile_cache:
+                continue
+            if key in self.pending_tiles.values():
+                continue
+            z, x, y = key
+            reply = self.network.get(osm_tile_request(z, x, y))
+            self.pending_tiles[reply] = key
+            reply.finished.connect(lambda r=reply: self.tile_finished(r))
+
+    def tile_finished(self, reply: QNetworkReply) -> None:
+        if self._is_shutting_down:
             reply.deleteLater()
             return
-        data = reply.readAll()
-        pixmap = QPixmap()
-        if pixmap.loadFromData(bytes(data)):
-            self.tile_cache[key] = pixmap
-            self.place_tile(key, pixmap)
+        key = self.pending_tiles.pop(reply, None)
+        if key is not None and reply.error() == QNetworkReply.NetworkError.NoError:
+            pixmap = QPixmap()
+            if pixmap.loadFromData(bytes(reply.readAll())):
+                self.tile_cache[key] = pixmap
+                self.tile_cache.move_to_end(key)
+                while len(self.tile_cache) > self.MAX_MEMORY_TILES:
+                    self.tile_cache.popitem(last=False)
+                if key in self.visible_tile_keys:
+                    self.place_tile(key, pixmap)
         reply.deleteLater()
-    def place_tile(self, key, pixmap: QPixmap) -> None:
-        if key in self.tile_items:
+        self._discard_old_tiles_if_complete()
+        self._request_next_tiles()
+
+    def shutdown(self) -> None:
+        """Stop tile callbacks before the Qt widgets are destroyed on macOS."""
+        if self._is_shutting_down:
             return
-        z, x, y = key
-        if z != self.TILE_ZOOM:
+        self._is_shutting_down = True
+        self._tile_refresh_timer.stop()
+        self.tile_queue.clear()
+        self.visible_tile_keys.clear()
+        # The finished lambdas capture both the reply and this widget. Letting
+        # Qt destroy an in-flight reply during interpreter teardown can call
+        # back into an already destroyed native widget.
+        for reply in tuple(self.pending_tiles):
+            try:
+                reply.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                reply.abort()
+                reply.deleteLater()
+            except RuntimeError:
+                pass
+        self.pending_tiles.clear()
+
+    def place_tile(self, key: tuple[int, int, int], pixmap: QPixmap) -> None:
+        if key in self.tile_items or key not in self.visible_tile_keys:
             return
-        item = self.map_scene.addPixmap(pixmap)
-        item.setPos(x * self.TILE_SIZE, y * self.TILE_SIZE)
-        item.setOpacity(1.0)
-        item.setZValue(-100)
-        self.tile_items[key] = item
+        zoom, x, y = key
+        span = self._tile_span(zoom)
+        tile = self.map_scene.addPixmap(pixmap)
+        tile.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        tile.setScale(span / self.TILE_SIZE)
+        tile.setPos(x * span, y * span)
+        tile.setZValue(-100)  # Sectors and traffic stay above the cartography.
+        self.tile_items[key] = tile
+
+    def _discard_old_tiles_if_complete(self) -> None:
+        """Swap out the blurry fallback only when every visible tile is ready."""
+        if not self.visible_tile_keys.issubset(self.tile_items):
+            return
+        for key, item in list(self.tile_items.items()):
+            if key not in self.visible_tile_keys:
+                self.map_scene.removeItem(item)
+                del self.tile_items[key]
+
     def ensure_selected_label(self, sector_name: str) -> None:
         if not self.overlays_visible:
             return
@@ -972,10 +1217,13 @@ class SectorMapView(QGraphicsView):
         if pixels == self.reserved_right_px:
             return
         self.reserved_right_px = pixels
+        self.position_osm_attribution()
         if pixels:
             self.keep_sectors_clear_of_card()
         else:
-            self.fit_to_sectors()
+            # Closing the card must never change zoom or pan. Fit is an
+            # explicit user action, not a side effect of dismissing the card.
+            self.viewport_changed()
 
     def keep_sectors_clear_of_card(self) -> None:
         """Pan the basemap first; zoom out only when panning cannot fit all sectors.
@@ -999,6 +1247,25 @@ class SectorMapView(QGraphicsView):
         bottom_right = self.mapFromScene(self.map_rect.bottomRight())
         rect_width = bottom_right.x() - top_left.x()
         rect_height = bottom_right.y() - top_left.y()
+        if self.zoom_level != 0:
+            # A zoomed-in user should not be returned to Fit merely by
+            # opening a sector card. Pan the selected sector into view while
+            # leaving the camera magnification exactly as it was.
+            focus = self.label_positions.get(self.selected_sector)
+            if focus is None:
+                focus = self.last_click_scene_pos
+            if focus is None:
+                focus = self.mapToScene(viewport.rect().center())
+            projected = self.mapFromScene(focus)
+            preferred_x = max(inset, min(available - inset, projected.x()))
+            preferred_y = max(inset, min(height - inset, projected.y()))
+            dx = projected.x() - preferred_x
+            dy = projected.y() - preferred_y
+            if abs(dx) > 0.5 or abs(dy) > 0.5:
+                centre = self.mapToScene(viewport.rect().center())
+                self.centerOn(QPointF(centre.x() + dx / scale, centre.y() + dy / scale))
+                self.viewport_changed()
+            return
         if rect_width > available - 2 * inset or rect_height > height - 2 * inset:
             self.fit_to_sectors()
             return
@@ -1045,24 +1312,54 @@ class SectorMapView(QGraphicsView):
         self.zoom_level = 0
         self.viewport_changed()
     def zoom_in(self) -> None:
-        if self.zoom_level < 12:
-            self.scale(1.18, 1.18)
-            self.zoom_level += 1
-            self.viewport_changed()
+        self._zoom_by_steps(1.0)
+
     def zoom_out(self) -> None:
-        if self.zoom_level > -4:
-            self.scale(1 / 1.18, 1 / 1.18)
-            self.zoom_level -= 1
-            self.viewport_changed()
+        self._zoom_by_steps(-1.0)
+
     def wheelEvent(self, event) -> None:
-        if event.angleDelta().y() > 0:
-            self.zoom_in()
+        """Zoom with a physical mouse wheel; pan with a trackpad scroll.
+
+        On macOS, mouse wheels can report pixelDelta and a scrolling phase,
+        so neither field identifies a trackpad by itself. Qt provides the
+        pointing device type; use it before classifying the gesture.
+        """
+        pixels = event.pixelDelta()
+        angle = event.angleDelta()
+        control = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        device = event.device()
+        device_type = device.type() if device is not None else None
+        is_touchpad = device_type == QInputDevice.DeviceType.TouchPad
+        is_mouse = device_type == QInputDevice.DeviceType.Mouse
+        # Fallback if a platform cannot identify the device: a pixel-precise
+        # scroll with phases is more likely a trackpad than a wheel notch.
+        unidentified_trackpad = (
+            not is_mouse and not is_touchpad
+            and not pixels.isNull()
+            and event.phase() != Qt.ScrollPhase.NoScroll
+        )
+        if not control and (is_touchpad or unidentified_trackpad):
+            dx = pixels.x() if not pixels.isNull() else round(angle.x() / 3)
+            dy = pixels.y() if not pixels.isNull() else round(angle.y() / 3)
+            if dx or dy:
+                self._pan_by_pixels(dx, dy)
+        elif not control and not angle.y() and not pixels.y():
+            # A horizontal mouse-wheel movement still pans horizontally.
+            dx = pixels.x() if pixels.x() else round(angle.x() / 3)
+            if dx:
+                self._pan_by_pixels(dx, 0)
         else:
-            self.zoom_out()
+            # Physical wheel: zoom about the pointer, regardless of whether
+            # macOS supplied pixelDelta or a ScrollUpdate phase as well.
+            # Ctrl+trackpad scrolling remains an alternative zoom gesture.
+            delta = angle.y() if angle.y() else pixels.y() * 2.0
+            if delta:
+                self._zoom_by_steps(delta / 120.0, event.position().toPoint())
         event.accept()
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.center_empty_level_message()
+        self.position_osm_attribution()
         if self.reserved_right_px and not self.map_rect.isEmpty():
             # Retain scale when the sectors fit; otherwise use a safe Fit.
             QTimer.singleShot(0, self.keep_sectors_clear_of_card)
@@ -3390,10 +3687,34 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{hours:02d}:{mins:02d}")
         self.refresh_active_sectors()
     def closeEvent(self, event) -> None:
+        if getattr(self, "_close_in_progress", False):
+            super().closeEvent(event)
+            return
+        self._close_in_progress = True
+        # Stop asynchronous work while the native window still owns the GL
+        # context. Delete OpenGL widgets only after the close event returns.
         self.stop_playback()
+        self.entry_delay_timer.stop()
+        self._card_reposition_timer.stop()
         if self.entry_thread is not None and self.entry_thread.isRunning():
             self.entry_thread.wait()
+        if hasattr(self, "sector_map"):
+            self.sector_map.shutdown()
         super().closeEvent(event)
+        if event.isAccepted():
+            QTimer.singleShot(0, self._finish_shutdown_after_close)
+        else:
+            self._close_in_progress = False
+
+    def _finish_shutdown_after_close(self) -> None:
+        """Release OpenGL widgets after Qt has hidden the native window."""
+        try:
+            if hasattr(self, "sector_map"):
+                self.sector_map.dispose_after_close()
+        finally:
+            app = QApplication.instance()
+            if app is not None:
+                QTimer.singleShot(0, app.quit)
 
     def _apply_windows_arrow_compatibility(self) -> None:
         """Use Qt's Fusion subcontrols so combo/spin arrows render on Windows.
@@ -3436,10 +3757,13 @@ class MainWindow(QMainWindow):
             if isinstance(widget, CleanSpinBox):
                 editor = widget.lineEdit()
                 if editor is not None:
-                    # Wrap the editor's current style (after the application
-                    # stylesheet has been installed) and force a zero-width
-                    # insertion caret. The QLineEdit remains fully editable.
-                    editor.setStyle(NoCaretLineEditStyle(editor.style()))
+                    # QProxyStyle takes ownership of its base. Create a fresh
+                    # style using the current style's name, rather than
+                    # adopting editor.style() (which may be shared/owned by Qt).
+                    # The QLineEdit remains editable with a hidden caret.
+                    caret_style = NoCaretLineEditStyle(editor.style().name())
+                    caret_style.setParent(editor)
+                    editor.setStyle(caret_style)
                 continue
 
             # When the up/down buttons are used, Windows may leave the number

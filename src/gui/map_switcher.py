@@ -1,7 +1,9 @@
 from src.gui import styles
+from shiboken6 import delete as delete_qt_object
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from .osm_basemap import OSM_ATTRIBUTION, OSM_ATTRIBUTION_STYLE
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -74,6 +76,7 @@ class SectorMapSwitcher(QWidget):
         # Pre-create the 3D widget shortly after Overview becomes visible.
         # Never change the active page while preparing it.
         self._prewarm_attempted = False
+        self._shutting_down = False
         self._prewarm_timer = QTimer(self)
         self._prewarm_timer.setSingleShot(True)
         self._prewarm_timer.setInterval(600)
@@ -111,6 +114,20 @@ class SectorMapSwitcher(QWidget):
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
         self.empty_message_label.hide()
+        # Show attribution above the stacked widgets, not inside the graphics
+        # viewport: on macOS Qt can otherwise place the GL/graphics surface on
+        # top of the viewport's child label. The link is always visible in 2D.
+        if hasattr(map_2d, "osm_attribution"):
+            map_2d.osm_attribution.hide()
+        self.osm_attribution_2d = QLabel(OSM_ATTRIBUTION, self)
+        self.osm_attribution_2d.setTextFormat(Qt.TextFormat.RichText)
+        self.osm_attribution_2d.setOpenExternalLinks(True)
+        self.osm_attribution_2d.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse
+        )
+        self.osm_attribution_2d.setStyleSheet(OSM_ATTRIBUTION_STYLE)
+        self.osm_attribution_2d.adjustSize()
+        self.position_osm_attribution()
         map_2d.sector_clicked.connect(self.sector_clicked.emit)
         map_2d.view_changed.connect(self.view_changed.emit)
 
@@ -159,14 +176,24 @@ class SectorMapSwitcher(QWidget):
             raise AttributeError(name)
         return getattr(self.map_2d, name)
 
+    def position_osm_attribution(self) -> None:
+        label = self.osm_attribution_2d
+        label.adjustSize()
+        right = min(self._card_reserved_px, max(0, self.width() - label.width() - 16))
+        label.move(max(8, self.width() - label.width() - 8 - right),
+                   max(8, self.height() - label.height() - 8))
+        label.raise_()
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._schedule_prewarm()
         self.center_empty_message()
+        self.position_osm_attribution()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.center_empty_message()
+        self.position_osm_attribution()
 
     def center_empty_message(self) -> None:
         label = self.empty_message_label
@@ -191,7 +218,48 @@ class SectorMapSwitcher(QWidget):
         else:
             self.empty_message_label.hide()
 
+    def shutdown(self) -> None:
+        """Stop asynchronous work while the window and GL context are still alive.
+
+        IMPORTANT: The macOS close event is a native Cocoa callback. Removing
+        child widgets here can invalidate Qt's active-window bookkeeping *before*
+        Qt goes on to hide its QMainWindow. Widget removal is therefore done
+        in dispose_after_close(), on the next event-loop turn.
+        """
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self._prewarm_timer.stop()
+        self.options_menu.close()
+        self.map_2d.shutdown()
+        if self.map_3d is not None:
+            self.map_3d.shutdown()  # releases scene resources with a current GL context
+
+    def dispose_after_close(self) -> None:
+        """Remove OpenGL widgets after QMainWindow has finished its native close.
+
+        This must run from the event loop, not from closeEvent(). Keeping their
+        original parent until this point avoids reparenting while Cocoa is
+        changing the active window.
+        """
+        if not self._shutting_down:
+            self.shutdown()
+        if self.map_3d is not None:
+            view = self.map_3d
+            self.stack.setCurrentWidget(self.map_2d)
+            self.options_menu.clear()
+            self.stack.removeWidget(view)
+            self.map_3d = None
+            delete_qt_object(view)
+        if self._gl_surface_anchor is not None:
+            anchor = self._gl_surface_anchor
+            self.stack.removeWidget(anchor)
+            self._gl_surface_anchor = None
+            delete_qt_object(anchor)
+
     def _schedule_prewarm(self) -> None:
+        if self._shutting_down:
+            return
         # Do nothing on the Files page or before the first sector data arrives.
         # A single delayed attempt keeps loading and the initial 2D paint smooth.
         if (
@@ -203,7 +271,7 @@ class SectorMapSwitcher(QWidget):
             self._prewarm_timer.start()
 
     def _prewarm_3d(self) -> None:
-        if not self.isVisible() or self.map_3d is not None or self._prewarm_attempted:
+        if self._shutting_down or not self.isVisible() or self.map_3d is not None or self._prewarm_attempted:
             return
         self._prewarm_attempted = True
         # No popups or cursor change: missing OpenGL must not interrupt 2D use.
@@ -215,6 +283,8 @@ class SectorMapSwitcher(QWidget):
             QTimer.singleShot(40, self._restore_2d_fit_after_prewarm)
 
     def _restore_2d_fit_after_prewarm(self) -> None:
+        if self._shutting_down:
+            return
         # Do not change the 3D camera if the user has already switched views.
         # The default 2D state should retain the initial Fit behaviour.
         if (
@@ -245,6 +315,8 @@ class SectorMapSwitcher(QWidget):
         if self.map_3d is not None:
             self.map_3d.set_card_reserved_space(0)
         self.map_2d.set_card_reserved_space(self._card_reserved_px)
+        self.osm_attribution_2d.show()
+        self.position_osm_attribution()
         self.view_changed.emit()
 
     def show_3d(self) -> None:
@@ -257,6 +329,7 @@ class SectorMapSwitcher(QWidget):
         self.options_button.show()
         self.map_2d.set_card_reserved_space(0)
         self.map_3d.set_card_reserved_space(self._card_reserved_px)
+        self.osm_attribution_2d.hide()
         self.view_changed.emit()
 
     def _create_3d(self, *, report_error: bool = True) -> bool:
@@ -376,6 +449,7 @@ class SectorMapSwitcher(QWidget):
     def set_card_reserved_space(self, pixels: int) -> None:
         """Reserve the same floating-card area in the currently visible map."""
         self._card_reserved_px = max(0, int(pixels))
+        self.position_osm_attribution()
         if self.is_3d():
             self.map_2d.set_card_reserved_space(0)
             self.map_3d.set_card_reserved_space(self._card_reserved_px)
