@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProgressBar,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
@@ -1451,7 +1452,13 @@ class EntriesDayChart(QWidget):
 
 
 class SectorInfoCard(QFrame):
-    """Non-modal sector summary overlaid inside the map viewport."""
+    """Non-modal sector summary overlaid inside the map viewport.
+
+    The card must remain readable even when the map area becomes shorter, for
+    example while the section view is expanded. Instead of compressing labels,
+    metrics and the chart until they overlap, the card keeps its natural layout
+    inside a scroll area and only introduces vertical scrolling when required.
+    """
 
     close_requested = Signal()
     details_requested = Signal()
@@ -1468,7 +1475,28 @@ class SectorInfoCard(QFrame):
         shadow.setOffset(0, 5)
         self.setGraphicsEffect(shadow)
 
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self._scroll_area = QScrollArea(self)
+        self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._scroll_area.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        outer_layout.addWidget(self._scroll_area)
+
+        self._content_widget = QWidget()
+        self._content_widget.setObjectName("sectorCardContent")
+        self._content_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._scroll_area.setWidget(self._content_widget)
+
+        layout = QVBoxLayout(self._content_widget)
         layout.setContentsMargins(12, 10, 12, 9)
         layout.setSpacing(0)
 
@@ -1550,7 +1578,7 @@ class SectorInfoCard(QFrame):
         chart_title.setObjectName("sectorCardChartTitle")
         layout.addWidget(chart_title)
         layout.addSpacing(1)
-        self.entries_chart = EntriesDayChart(self)
+        self.entries_chart = EntriesDayChart(self._content_widget)
         layout.addWidget(self.entries_chart)
         layout.addSpacing(11)
         self.peak_label = QLabel("Peak: - entries at --:--")
@@ -1563,7 +1591,15 @@ class SectorInfoCard(QFrame):
         details_button.setCursor(Qt.CursorShape.PointingHandCursor)
         details_button.clicked.connect(self.details_requested.emit)
         layout.addWidget(details_button)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
+        self._preferred_height = 0
         self.hide()
+
+    def preferred_height(self) -> int:
+        """Natural card height without any temporary viewport constraint."""
+        if self._preferred_height <= 0:
+            self._preferred_height = self._content_widget.sizeHint().height()
+        return self._preferred_height
 
     @staticmethod
     def _rule() -> QFrame:
@@ -1616,6 +1652,7 @@ class SectorInfoCard(QFrame):
             else:
                 color = "#2563eb"
             self._set_bar_color(color)
+        self._preferred_height = self._content_widget.sizeHint().height()
         self.adjustSize()
 
 
@@ -2273,6 +2310,7 @@ class MainWindow(QMainWindow):
         self.sector_map.context_provider = self._active_sectors_any_level
         self.sector_map.sector_clicked.connect(self.show_sector_card_from_map)
         self.sector_map.view_changed.connect(self.schedule_sector_card_position)
+        self.sector_map.section_expanded_changed.connect(self.on_section_expanded_changed)
         # Keep the mode selector beside the FL indicator in the existing header.
         map_header.insertSpacing(map_header.indexOf(self.map_level_label) + 1, 12)
         map_header.insertWidget(
@@ -3326,6 +3364,16 @@ class MainWindow(QMainWindow):
         if hasattr(self, "sector_card") and not self.sector_card.isHidden():
             self._card_reposition_timer.start()
 
+    def on_section_expanded_changed(self, expanded: bool) -> None:
+        """Put the card behind full-screen section, then restore it on return."""
+        if not hasattr(self, "sector_card") or self.sector_card.isHidden():
+            return
+        if expanded:
+            self.sector_card.lower()
+        else:
+            self.sector_card.raise_()
+            self.schedule_sector_card_position()
+
     def position_sector_card(self) -> None:
         """Dock the card over the basemap in the reserved, sector-free area.
 
@@ -3333,6 +3381,11 @@ class MainWindow(QMainWindow):
         card instead would again make it hard to select adjacent polygons.
         """
         if self.sector_card.isHidden():
+            return
+        # An expanded section must cover the floating card, including when a
+        # sector is clicked while the profile is already expanded.
+        if self.sector_map.is_section_expanded():
+            self.sector_card.lower()
             return
         viewport = self.sector_map.viewport()
         margin = 14
@@ -3349,10 +3402,20 @@ class MainWindow(QMainWindow):
                 width, height = canvas.width(), canvas.height()
 
         # Keep the card inside the map itself, with the same inset in 2D/3D.
+        # The card may have been temporarily height-limited on a previous view
+        # (for example in a shorter 3D canvas). Always restore its natural
+        # size when enough space is available; otherwise it can remain
+        # compressed and labels/values start to overlap.
         max_height = max(180, height - 2 * margin)
-        if self.sector_card.height() > max_height:
-            self.sector_card.setMaximumHeight(max_height)
-            self.sector_card.adjustSize()
+        preferred_height = self.sector_card.preferred_height()
+        if max_height >= preferred_height:
+            if self.sector_card.maximumHeight() != 16777215:
+                self.sector_card.setMaximumHeight(16777215)
+                self.sector_card.adjustSize()
+        else:
+            if self.sector_card.maximumHeight() != max_height:
+                self.sector_card.setMaximumHeight(max_height)
+                self.sector_card.adjustSize()
         x = max(left, left + width - self.sector_card.width() - margin)
         y = max(top, top + height - self.sector_card.height() - margin)
         x = min(x, left + width - self.sector_card.width())
@@ -3418,6 +3481,9 @@ class MainWindow(QMainWindow):
         if self.current_sector_name != sector_name:
             return
         self.update_sector_card()
+        # Remove any height limit left by a shorter map/section viewport.
+        self.sector_card.setMaximumHeight(16777215)
+        self.sector_card.adjustSize()
         self.sector_card.show()
         self.position_sector_card()
         # Refit every sector into the space left of the card. Tiles move with

@@ -56,6 +56,7 @@ class _StableMapStack(QStackedWidget):
 class SectorMapSwitcher(QWidget):
     sector_clicked = Signal(str)
     view_changed = Signal()
+    section_expanded_changed = Signal(bool)
 
     def __init__(self, map_2d: QWidget, parent=None) -> None:
         super().__init__(parent)
@@ -303,6 +304,13 @@ class SectorMapSwitcher(QWidget):
     def current_view(self) -> QWidget:
         return self.stack.currentWidget()
 
+    def is_section_expanded(self) -> bool:
+        """True only while the expanded vertical section covers the 3D canvas."""
+        return bool(
+            self.is_3d()
+            and self.map_3d.section_view.expand_button.isChecked()
+        )
+
     def viewport(self) -> QWidget:
         """Area shared by both views (used as parent of floating overlays)."""
         return self
@@ -312,6 +320,7 @@ class SectorMapSwitcher(QWidget):
         self.options_button.hide()
         self.stack.setCurrentWidget(self.map_2d)
         self.button_2d.setChecked(True)
+        self.section_expanded_changed.emit(False)
         if self.map_3d is not None:
             self.map_3d.set_card_reserved_space(0)
         self.map_2d.set_card_reserved_space(self._card_reserved_px)
@@ -326,6 +335,7 @@ class SectorMapSwitcher(QWidget):
             return
         self.stack.setCurrentWidget(self.map_3d)
         self.button_3d.setChecked(True)
+        self.section_expanded_changed.emit(self.is_section_expanded())
         self.options_button.show()
         self.map_2d.set_card_reserved_space(0)
         self.map_3d.set_card_reserved_space(self._card_reserved_px)
@@ -357,6 +367,15 @@ class SectorMapSwitcher(QWidget):
             return False
         self.map_3d = view
         view.sector_clicked.connect(self.sector_clicked.emit)
+        # The sector card lives above the view-switcher's stack. An expanded
+        # vertical profile must cover it, but closing the profile restores it.
+        view.section_view.expand_toggled.connect(self.section_expanded_changed.emit)
+        view.section_view.close_requested.connect(
+            lambda: self.section_expanded_changed.emit(False)
+        )
+        view.section_view.window_toggled.connect(
+            lambda _detached: self.section_expanded_changed.emit(False)
+        )
         self.stack.addWidget(view)
         # Keep the actual 3D controls in the menu, so all existing signals,
         # tooltips and checked states continue to work without proxy actions.
