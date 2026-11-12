@@ -4,7 +4,6 @@ from datetime import datetime
 from dataclasses import dataclass
 from datetime import datetime
 
-
 # ==========================================================================================================
 # Class: Demand
 # Description: Represents the traffic demand and capacity state for a sector during a specific time window.
@@ -36,7 +35,6 @@ class Demand:
 
     @property
     def excess(self) -> float:
-        """Entries above capacity (0 when not overloaded or no capacity)."""
         if not self.overloaded:
             return 0.0
 

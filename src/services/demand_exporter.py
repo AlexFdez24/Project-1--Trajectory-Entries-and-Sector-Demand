@@ -21,20 +21,41 @@ _HEADERS = [
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
-# Optional format used by the Overview -> Export results tab. The legacy
-# demand CSV remains unchanged when overview_columns is False.
 _OVERVIEW_HEADERS = [
     "Sector", "WindowStart", "WindowEnd", "Entries",
     "Capacity", "UsagePercent", "Overloaded",
 ]
 
-
+# ==============================================================
+# Function: _format_capacity
+# Description: Formats a sector capacity value for CSV output.
+#
+# Inputs:
+#   capacity : float | None
+#
+# Outputs:
+#   return : str
+# ==============================================================
 def _format_capacity(capacity: float | None) -> str:
     if capacity is None:
         return ""
     return f"{capacity:.2f}".rstrip("0").rstrip(".")
 
-
+# =======================================================
+# Function: export_demand_csv
+# Description: Write *demands* to a CSV file at *path*.
+#
+# Inputs:
+#   demands : Iterable[Demand]
+#   path : str | Path
+#   delimiter : str = ';'
+#   sort : bool = True
+#   only_overloads : bool = False
+#   overview_columns : bool = False
+#
+# Outputs:
+#   return : Path
+# =======================================================
 def export_demand_csv(
     demands: Iterable[Demand],
     path: str | Path,
@@ -44,20 +65,6 @@ def export_demand_csv(
     only_overloads: bool = False,
     overview_columns: bool = False,
 ) -> Path:
-    """Write *demands* to a CSV file at *path*.
-
-    Parameters
-    ----------
-    sort : bool
-        If True (default) rows are sorted by (sector, window start).
-    only_overloads : bool
-        If True only the windows with demand > capacity are written.
-    overview_columns : bool
-        When True use the same labels and percentage units as Overview:
-        Entries, UsagePercent and Overloaded. Missing or zero capacity has
-        no meaningful percentage and is left blank. Default False retains
-        the original CSV format for existing users.
-    """
     path = Path(path)
 
     rows = [d for d in demands if d.overloaded] if only_overloads else list(demands)
@@ -78,8 +85,6 @@ def export_demand_csv(
                 _format_capacity(d.capacity),
             ]
             if overview_columns:
-                # Overview reports utilization only when a meaningful positive
-                # capacity is declared; an unknown/zero capacity is not "NO".
                 if d.capacity is None or d.capacity <= 0:
                     writer.writerow([*common, "", ""])
                 else:
@@ -91,11 +96,18 @@ def export_demand_csv(
 
     return path
 
-
-# ---------------------------------------------------------------------------
-# Overview demand exports: sector selection + time sampling + CSV writer
-# ---------------------------------------------------------------------------
-
+# ======================================================================================
+# Class: OverviewDemandRow
+# Description: Stores one row of demand information displayed or exported by Overview.
+#
+# Attributes:
+#   sector   : Name of the sector associated with the demand record [str].
+#   start    : Start of the time window [datetime].
+#   end      : End of the time window [datetime].
+#   entries  : Number of aircraft entries during the time window [int].
+#   capacity : Available or configured sector capacity [float | None].
+#
+# ======================================================================================
 @dataclass(frozen=True)
 class OverviewDemandRow:
     sector: str
@@ -116,16 +128,43 @@ class OverviewDemandRow:
             return None
         return self.utilization_percent > 100.0
 
-
+# ====================================================================
+# Function: daily_sample_times
+# Description: All window *starts* within the selected calendar day.
+#
+# Inputs:
+#   day : date
+#   step_minutes : int
+#
+# Outputs:
+#   return : list[datetime]
+# ====================================================================
 def daily_sample_times(day: date, step_minutes: int) -> list[datetime]:
-    """All window *starts* within the selected calendar day."""
     if step_minutes <= 0:
         raise ValueError("Step must be greater than zero")
     midnight = datetime.combine(day, time.min)
     return [midnight + timedelta(minutes=minute)
             for minute in range(0, 24 * 60, step_minutes)]
 
-
+# =======================================================================================================
+# Function: collect_overview_demand_rows
+# Description: Reproduce Overview's per-window sector counts with its exact filters. Includes zero-entry
+#              sectors and sectors with no declared capacity, since they still have rows in Overview. A
+#              sector is included if it is active at the window's start and any of its volumes contains
+#              the selected FL.
+#
+# Inputs:
+#   airspace : Airspace
+#   entry_index : EntryWindowIndex
+#   capacity_by_sector : Mapping[str, float]
+#   sample_times : Iterable[datetime]
+#   window_minutes : int
+#   centre : str | None
+#   flight_level : int
+#
+# Outputs:
+#   return : list[OverviewDemandRow]
+# =======================================================================================================
 def collect_overview_demand_rows(
     airspace: Airspace,
     entry_index: EntryWindowIndex,
@@ -136,12 +175,6 @@ def collect_overview_demand_rows(
     centre: str | None,
     flight_level: int,
 ) -> list[OverviewDemandRow]:
-    """Reproduce Overview's per-window sector counts with its exact filters.
-
-    Includes zero-entry sectors and sectors with no declared capacity, since
-    they still have rows in Overview. A sector is included if it is active at
-    the window's start and any of its volumes contains the selected FL.
-    """
     if window_minutes <= 0:
         raise ValueError("Window must be greater than zero")
 
@@ -149,8 +182,6 @@ def collect_overview_demand_rows(
     visible_at_level: dict[str, bool] = {}
     result: list[OverviewDemandRow] = []
 
-    # Cache level visibility to avoid reconstructing operational polygons for
-    # every five-minute window; operational sector geometry is time-invariant.
     def is_visible(name: str) -> bool:
         if name not in visible_at_level:
             sector = airspace.operational_sector(name)
@@ -189,13 +220,22 @@ def collect_overview_demand_rows(
             ))
     return result
 
-
-
+# =================================================================================
+# Function: export_overview_demand_csv
+# Description: Export a snapshot or daily Overview demand in the same CSV writer.
+#
+# Inputs:
+#   rows : Iterable[OverviewDemandRow]
+#   path : str | Path
+#   delimiter : str = ';'
+#
+# Outputs:
+#   return : Path
+# =================================================================================
 def export_overview_demand_csv(
     rows: Iterable[OverviewDemandRow], path: str | Path,
     *, delimiter: str = ";",
 ) -> Path:
-    """Export a snapshot or daily Overview demand in the same CSV writer."""
     demands = (
         Demand(
             sector_name=row.sector,

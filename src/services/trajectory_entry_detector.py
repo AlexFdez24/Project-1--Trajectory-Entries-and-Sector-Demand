@@ -16,7 +16,17 @@ from src.models.trajectory import TrajectorySegment
 
 Interval = tuple[float, float]
 
-
+# ======================================================================================================
+# Class: _PreparedVolume
+# Description: Stores preprocessed polygon and vertical-limit data for fast sector intersection tests.
+#
+# Attributes:
+#   volume   : Source sector volume.
+#   bottom   : Lower flight-level boundary.
+#   top      : Upper flight-level boundary.
+#   prepared : Prepared geometry used for efficient spatial tests.
+#   bbox     : Horizontal bounding box used to filter spatial candidates.
+# ======================================================================================================
 class _PreparedVolume:
     def __init__(self, volume: Volume):
         self.volume = volume
@@ -27,7 +37,17 @@ class _PreparedVolume:
         self.prepared = prep(polygon)
         self.bbox = polygon.bounds
 
-
+# ====================================================================================
+# Class: _PreparedSector
+# Description: Stores the prepared geometry and volumes associated with one sector.
+#
+# Attributes:
+#   name    : Sector name.
+#   volumes : Prepared volumes belonging to the sector.
+#   bottom  : Lower flight-level boundary.
+#   top     : Upper flight-level boundary.
+#   bbox    : Horizontal bounding box used to filter spatial candidates.
+# ====================================================================================
 class _PreparedSector:
     def __init__(self, sector: OperationalSector):
         self.name = sector.name
@@ -47,7 +67,14 @@ class _PreparedSector:
             self.top = 0.0
             self.bbox = (0.0, 0.0, 0.0, 0.0)
 
-
+# ===================================================================================================
+# Class: _SectorSpatialIndex
+# Description: Provides spatial candidate lookup for trajectory segments against sector footprints.
+#
+# Attributes:
+#   names : Names of sectors included in the spatial index [list[str]].
+#   tree  : Spatial tree used to retrieve nearby sector geometries.
+# ===================================================================================================
 class _SectorSpatialIndex:
     def __init__(self, sectors: dict[str, _PreparedSector]):
         self.names: list[str] = []
@@ -76,7 +103,6 @@ class _SectorSpatialIndex:
         if not coordinates:
             return [], []
 
-        # Create all LineStrings in one vectorized Shapely call.
         lines = linestrings(np.asarray(coordinates, dtype=np.float64))
         candidates: list[list[str]] = [[] for _ in range(len(coordinates))]
 
@@ -89,17 +115,23 @@ class _SectorSpatialIndex:
 
         return list(lines), candidates
 
-
+# ===============================================================================================================
+# Class: _ActiveSectorSchedule
+# Description: Precomputes COS/CFG activation periods and provides time-based sector activity queries.
+#
+# Attributes:
+#   intervals       : Active time intervals grouped by sector name [dict[str, list[tuple[datetime, datetime]]]].
+#   interval_starts : Start timestamps corresponding to the active intervals [dict[str, list[datetime]]].
+#   slice_starts    : Start timestamps of schedule slices [list[datetime]].
+#   slice_ends      : End timestamps of schedule slices [list[datetime]].
+#   slice_sectors   : Sets of sectors active in each schedule slice [list[frozenset[str]]].
+# ===============================================================================================================
 class _ActiveSectorSchedule:
-    """Precomputed COS/CFG lookup used by the trajectory detector."""
-
     def __init__(self, airspace: Airspace, sector_names: set[str]):
         raw_intervals: dict[str, list[tuple[datetime, datetime]]] = {
             name: [] for name in sector_names
         }
 
-        # One pass over COS instead of scanning all opening periods for every
-        # sector and again for every SO6 segment.
         for period in airspace.opening_periods:
             config = airspace.configurations.get(
                 (period.acc_name, period.configuration_name)
@@ -153,8 +185,8 @@ class _ActiveSectorSchedule:
 
         for name, intervals in self.intervals.items():
             for start, end in intervals:
-                events[start][1].add(name)  # sectors starting at this instant
-                events[end][0].add(name)    # sectors ending at this instant
+                events[start][1].add(name)
+                events[end][0].add(name)
 
         times = sorted(events)
         if len(times) < 2:
@@ -220,12 +252,6 @@ class _ActiveSectorSchedule:
         sector_name: str,
         moment: datetime,
     ) -> tuple[datetime, datetime] | None:
-        """Merged [start, end) period in which the sector is open at *moment*.
-
-        Returns None when the sector is closed at that moment. Consecutive
-        configurations that keep the sector open form a single period, so a
-        configuration change alone never ends a period.
-        """
         intervals = self.intervals.get(sector_name, [])
         if not intervals:
             return None
@@ -240,7 +266,17 @@ class _ActiveSectorSchedule:
             return start, end
         return None
 
-
+# =============================================================================
+# Function: _merge_intervals
+# Description: Merges overlapping or contiguous time or parameter intervals.
+#
+# Inputs:
+#   intervals : list[Interval]
+#   tolerance : float = 1e-09
+#
+# Outputs:
+#   return : list[Interval]
+# =============================================================================
 def _merge_intervals(
     intervals: list[Interval],
     tolerance: float = 1e-9,
@@ -261,7 +297,16 @@ def _merge_intervals(
 
     return merged
 
-
+# ==========================================================================
+# Function: _line_parts
+# Description: Splits or extracts the relevant parts of a trajectory line.
+#
+# Inputs:
+#   geometry : not specified
+#
+# Outputs:
+#   return : list[LineString]
+# ==========================================================================
 def _line_parts(geometry) -> list[LineString]:
     if geometry.is_empty:
         return []
@@ -280,7 +325,17 @@ def _line_parts(geometry) -> list[LineString]:
 
     return []
 
-
+# ======================================================================
+# Function: _bboxes_overlap
+# Description: Checks whether two axis-aligned bounding boxes overlap.
+#
+# Inputs:
+#   first : tuple[float, float, float, float]
+#   second : tuple[float, float, float, float]
+#
+# Outputs:
+#   return : bool
+# ======================================================================
 def _bboxes_overlap(
     first: tuple[float, float, float, float],
     second: tuple[float, float, float, float],
@@ -292,7 +347,23 @@ def _bboxes_overlap(
         or first[1] > second[3]
     )
 
-
+# ==========================================================================================
+# Function: _horizontal_intervals
+# Description: Calculates the segment parameter intervals inside the horizontal footprint.
+#
+# Inputs:
+#   line : LineString
+#   line_bbox : tuple[float, float, float, float]
+#   x0 : float
+#   y0 : float
+#   dx : float
+#   dy : float
+#   length_squared : float
+#   volume : _PreparedVolume
+#
+# Outputs:
+#   return : list[Interval]
+# ==========================================================================================
 def _horizontal_intervals(
     line: LineString,
     line_bbox: tuple[float, float, float, float],
@@ -336,7 +407,19 @@ def _horizontal_intervals(
 
     return _merge_intervals(intervals)
 
-
+# =========================================================================================
+# Function: _vertical_intervals
+# Description: Calculates the segment parameter intervals satisfying the vertical limits.
+#
+# Inputs:
+#   start_fl : float
+#   end_fl : float
+#   bottom_fl : float
+#   top_fl : float
+#
+# Outputs:
+#   return : list[Interval]
+# =========================================================================================
 def _vertical_intervals(
     start_fl: float,
     end_fl: float,
@@ -362,7 +445,17 @@ def _vertical_intervals(
 
     return [(start, end)]
 
-
+# ====================================================================================================
+# Function: _combine_intervals
+# Description: Combines horizontal and vertical intervals to obtain three-dimensional intersections.
+#
+# Inputs:
+#   horizontal : list[Interval]
+#   vertical : list[Interval]
+#
+# Outputs:
+#   return : list[Interval]
+# ====================================================================================================
 def _combine_intervals(
     horizontal: list[Interval],
     vertical: list[Interval],
@@ -379,7 +472,24 @@ def _combine_intervals(
 
     return _merge_intervals(intervals)
 
-
+# ========================================================================================
+# Function: _segment_sector_intervals
+# Description: Calculates the portions of a trajectory segment that lie inside a sector.
+#
+# Inputs:
+#   segment : TrajectorySegment
+#   sector : _PreparedSector
+#   line : LineString
+#   line_bbox : tuple[float, float, float, float]
+#   x0 : float
+#   y0 : float
+#   dx : float
+#   dy : float
+#   length_squared : float
+#
+# Outputs:
+#   return : list[Interval]
+# ========================================================================================
 def _segment_sector_intervals(
     segment: TrajectorySegment,
     sector: _PreparedSector,
@@ -434,23 +544,39 @@ def _segment_sector_intervals(
 
     return _merge_intervals(intervals)
 
-
+# =============================================================================
+# Function: _segment_time
+# Description: Converts a segment parameter into its corresponding timestamp.
+#
+# Inputs:
+#   segment : TrajectorySegment
+#   u : float
+#
+# Outputs:
+#   return : datetime
+# =============================================================================
 def _segment_time(segment: TrajectorySegment, u: float) -> datetime:
     start = datetime.combine(segment.date_begin, segment.time_begin)
     end = datetime.combine(segment.date_end, segment.time_end)
     return start + (end - start) * u
 
-
+# =======================================================================================================
+# Function: _close_at_deactivation
+# Description: End every visit when its sector stops being active. An entry always starts while its
+#              sector is open. The visit ends at whichever comes first: the aircraft leaving the sector,
+#              or the sector being deactivated. Exit = min(geometric exit, end of the active period).
+#
+# Inputs:
+#   entries : list[Entry]
+#   schedule : _ActiveSectorSchedule
+#
+# Outputs:
+#   return : list[Entry]
+# =======================================================================================================
 def _close_at_deactivation(
     entries: list[Entry],
     schedule: _ActiveSectorSchedule,
 ) -> list[Entry]:
-    """End every visit when its sector stops being active.
-
-    An entry always starts while its sector is open. The visit ends at
-    whichever comes first: the aircraft leaving the sector, or the sector
-    being deactivated. Exit = min(geometric exit, end of the active period).
-    """
     closed: list[Entry] = []
 
     for entry in entries:
@@ -471,7 +597,18 @@ def _close_at_deactivation(
 
     return closed
 
-
+# ======================================================================================================
+# Function: _merge_entries
+# Description: Joins consecutive visits according to the configured re-entry time and sector schedule.
+#
+# Inputs:
+#   entries : list[Entry]
+#   reentry_time_seconds : float
+#   schedule : _ActiveSectorSchedule | None = None
+#
+# Outputs:
+#   return : list[Entry]
+# ======================================================================================================
 def _merge_entries(
     entries: list[Entry],
     reentry_time_seconds: float,
@@ -503,8 +640,6 @@ def _merge_entries(
                 or (reentry_time_seconds > 0 and gap < reentry_time_seconds)
             )
 
-            # A visit closed because the sector was deactivated is never joined
-            # with a visit made after the sector opened again.
             if same_visit and schedule is not None:
                 same_visit = (
                     schedule.active_period(current.sector_name, current.entry_time)
@@ -529,7 +664,19 @@ def _merge_entries(
     merged.append(current)
     return merged
 
-
+# ============================================================================================
+# Function: _close_pending_entry
+# Description: Closes a pending sector visit and appends the completed entry to the results.
+#
+# Inputs:
+#   entries : list[Entry]
+#   pending : dict
+#   sector_name : str
+#   exit_time : datetime
+#
+# Outputs:
+#   return : not specified
+# ============================================================================================
 def _close_pending_entry(
     entries: list[Entry],
     pending: dict,
@@ -551,7 +698,21 @@ def _close_pending_entry(
         )
     )
 
-
+# ============================================================================================
+# Function: detect_entries
+# Description: Detects aircraft entries into active sectors along the supplied trajectories.
+#
+# Inputs:
+#   trajectories : not specified
+#   airspace : Airspace
+#   sector_names : list[str] | None = None
+#   minimum_time_seconds : float = 0
+#   reentry_time_seconds : float = 0
+#   progress_callback : Callable[[int], None] | None = None
+#
+# Outputs:
+#   return : list[Entry]
+# ============================================================================================
 def detect_entries(
     trajectories,
     airspace: Airspace,
@@ -563,8 +724,6 @@ def detect_entries(
     if progress_callback is not None:
         progress_callback(0)
 
-    # The original implementation prepared every elementary/collapsed sector,
-    # although only sectors referenced by CFG can ever become active.
     if sector_names is None:
         candidate_names = {
             name
@@ -589,7 +748,6 @@ def detect_entries(
     if progress_callback is not None:
         progress_callback(15)
 
-    # Progress updates are optional and do not affect entry detection.
     try:
         total_trajectories = len(trajectories)
     except TypeError:
@@ -606,19 +764,11 @@ def detect_entries(
     segment_index = 0
 
     for completed, trajectory in enumerate(trajectories, start=1):
-        # Store only sectors whose state is not OUTSIDE.
         states: dict[str, int] = {}
         pending_entries: dict[str, dict] = {}
 
-        # Sectors evaluated on the previous segment. This lets us distinguish
-        # between a trajectory that was already inside a sector and one that
-        # reaches the boundary exactly at the shared waypoint.
         checked_in_previous_segment: set[str] = set()
 
-        # True until the first segment with horizontal movement: while it is
-        # True the aircraft is at its departure point, so being inside a
-        # sector there means a departure, not an aircraft that was already
-        # flying inside the sector before it opened.
         departure_phase = True
 
         for segment in trajectory.segments:
@@ -637,10 +787,6 @@ def detect_entries(
             segment_end = datetime.combine(segment.date_end, segment.time_end)
             active_sectors = schedule.active_between(segment_start, segment_end)
 
-            # Only spatial candidates that are active can create a new entry.
-            # Existing TRACKED/IGNORED states are always followed until exit.
-            # A TRACKED visit whose sector closes first is cut at the
-            # deactivation afterwards (_close_at_deactivation).
             sectors_to_check = [
                 name for name in candidate_names if name in active_sectors
             ]
@@ -665,9 +811,6 @@ def detect_entries(
             length_squared = dx * dx + dy * dy
 
             if length_squared == 0:
-                # No horizontal movement means this segment gives no new
-                # lateral-boundary information. Keep the current state and the
-                # previous-segment knowledge unchanged.
                 continue
 
             line_bbox = (
@@ -756,14 +899,6 @@ def detect_entries(
                             continue
                         state = OUTSIDE
 
-                    # If the current segment starts on/in the sector, only
-                    # treat it as "already inside" when we do not know what
-                    # happened on the previous segment. If the previous segment
-                    # was checked and ended outside exactly on the boundary,
-                    # this is a real entry at the shared waypoint (u = 0).
-                    # Exception: on the departure segment the aircraft has
-                    # just taken off inside the sector, so it is a new entry
-                    # (handled below like any other entry).
                     if (
                         starts_inside
                         and not was_checked_before
@@ -806,9 +941,6 @@ def detect_entries(
 
             checked_in_previous_segment = checked_in_this_segment
 
-        # The trajectory ends while still inside one or more sectors (typically
-        # an arrival that lands inside a sector whose lower limit is the
-        # ground). The entry is valid, so close it at the last point inside.
         for sector_name, pending in pending_entries.items():
             _close_pending_entry(
                 entries,
@@ -826,8 +958,6 @@ def detect_entries(
     if progress_callback is not None:
         progress_callback(97)
 
-    # The exit is the geometric exit or the deactivation of the sector,
-    # whichever comes first; then re-entries are joined inside one period.
     entries = _close_at_deactivation(entries, schedule)
     entries = _merge_entries(entries, reentry_time_seconds, schedule)
 

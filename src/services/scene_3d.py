@@ -13,30 +13,28 @@ from shapely.geometry.polygon import orient
 
 from src.models.trajectory import Trajectory
 
-# ===============================================================================================
+# =============================================================================================
 # Module: scene_3d
 # Description: Geometry used by the 3D sector view. It has no Qt/OpenGL dependency so that it
 #              can be tested on its own:
 #                - projection of ARE/SO6 coordinates (minutes of arc) and flight levels into
-#                  scene units (nautical miles),
-#                - triangulated prisms for the sector volumes,
-#                - ray picking of sector volumes,
-#                - interpolation of the SO6 trajectories at any time.
-# ===============================================================================================
+#                  scene units (nautical miles)
+#                - triangulated prisms for the sector volumes
+#                - ray picking of sector volumes
+#                - interpolation of the SO6 trajectories at any time
+# =============================================================================================
 
 FEET_PER_NAUTICAL_MILE = 6076.12
 NAUTICAL_MILES_PER_TURN = 360.0 * 60.0
 MAX_MERCATOR_LATITUDE = 85.0511
 
-# Horizontal direction the light comes from (north-west), used to shade the sector walls.
 LIGHT_DIRECTION = np.array([-0.6, 0.8])
 TOP_SHADE = 1.0
 BOTTOM_SHADE = 0.62
 WALL_SHADE_MIN = 0.66
 WALL_SHADE_RANGE = 0.26
 
-
-# =========================================================================================
+# =================================================================================================
 # Function: mercator
 # Description: Normalised Web Mercator coordinates, the same projection as the map tiles.
 #
@@ -46,7 +44,7 @@ WALL_SHADE_RANGE = 0.26
 #
 # Outputs:
 #   tuple             : (mx, my) in [0, 1], my growing southwards [tuple[np.ndarray, np.ndarray]].
-# =========================================================================================
+# =================================================================================================
 def mercator(longitude_degrees, latitude_degrees) -> tuple[np.ndarray, np.ndarray]:
     longitude = np.asarray(longitude_degrees, dtype=np.float64)
     latitude = np.radians(
@@ -57,8 +55,7 @@ def mercator(longitude_degrees, latitude_degrees) -> tuple[np.ndarray, np.ndarra
     my = (1.0 - np.log(np.tan(latitude) + 1.0 / np.cos(latitude)) / pi) / 2.0
     return mx, my
 
-
-# =================================================================================================
+# ========================================================================================================
 # Class: SceneProjection
 # Description: Web Mercator centred on a reference point and scaled so that one scene unit is one
 #              nautical mile at the reference latitude. Mercator keeps the scene aligned with the
@@ -75,10 +72,15 @@ def mercator(longitude_degrees, latitude_degrees) -> tuple[np.ndarray, np.ndarra
 #   to_mercator        : Scene coordinates -> normalised Mercator [tuple[np.ndarray, np.ndarray]].
 #   z                  : Flight level -> height in nautical miles [np.ndarray].
 #   project_geometry   : Projects a Shapely geometry given in minutes of arc [BaseGeometry].
-# =================================================================================================
+#
+# Attributes:
+#   reference_latitude : Latitude used as the origin of the map projection.
+#   _mx0               : Projected x-coordinate of the reference point.
+#   _my0               : Projected y-coordinate of the reference point.
+#   scale              : Scale factor converting projected coordinates to nautical miles.
+# ========================================================================================================
 class SceneProjection:
     def __init__(self, reference_longitude: float, reference_latitude: float) -> None:
-        """Reference coordinates are given in minutes of arc, like the ARE and SO6 files."""
         self.reference_latitude = reference_latitude / 60.0
         mx, my = mercator(reference_longitude / 60.0, self.reference_latitude)
         self._mx0 = float(mx)
@@ -110,7 +112,6 @@ class SceneProjection:
 
         return shapely.transform(geometry, transform)
 
-
 # ==============================================================================
 # Function: polygon_parts
 # Description: Flattens a (multi)polygon or collection into its polygon parts.
@@ -131,8 +132,7 @@ def polygon_parts(geometry: BaseGeometry | None) -> list[Polygon]:
         parts.extend(polygon_parts(part))
     return parts
 
-
-# ===========================================================================================
+# ===============================================================================================
 # Class: PrismMesh
 # Description: Triangle mesh of one or more extruded polygons, ready to be drawn.
 #
@@ -141,7 +141,7 @@ def polygon_parts(geometry: BaseGeometry | None) -> list[Polygon]:
 #   faces    : Vertex indexes of each triangle [np.ndarray (m, 3) uint32].
 #   shade    : Brightness factor of each triangle, 1 = fully lit [np.ndarray (m,) float32].
 #   edges    : Outline as consecutive pairs of points (GL "lines") [np.ndarray (k, 3) float32].
-# ===========================================================================================
+# ==============================================================================================
 @dataclass
 class PrismMesh:
     vertices: np.ndarray
@@ -173,27 +173,52 @@ class PrismMesh:
             edges=np.concatenate([mesh.edges for mesh in meshes]),
         )
 
-
+# ==============================================================
+# Function: _triangulate
+# Description: Triangles covering a polygon (holes respected).
+#
+# Inputs:
+#   polygon : Polygon
+#
+# Outputs:
+#   return : np.ndarray
+# ==============================================================
 def _triangulate(polygon: Polygon) -> np.ndarray:
-    """Triangles covering a polygon (holes respected)."""
-    if hasattr(shapely, "constrained_delaunay_triangles"):  # Shapely >= 2.1
+    if hasattr(shapely, "constrained_delaunay_triangles"):
         return shapely.get_parts(shapely.constrained_delaunay_triangles(polygon))
-    # Older Shapely: Delaunay of the vertices, keeping the triangles that fall inside.
     triangles = shapely.get_parts(shapely.delaunay_triangles(polygon))
     return triangles[shapely.within(shapely.centroid(triangles), polygon)]
 
-
+# ===================================================================================================
+# Function: _ring_corners
+# Description: Indexes of the ring vertices where the outline turns more than corner_angle degrees.
+#
+# Inputs:
+#   ring : np.ndarray
+#   corner_angle : float
+#
+# Outputs:
+#   return : np.ndarray
+# ===================================================================================================
 def _ring_corners(ring: np.ndarray, corner_angle: float) -> np.ndarray:
-    """Indexes of the ring vertices where the outline turns more than corner_angle degrees."""
     incoming = ring - np.roll(ring, 1, axis=0)
     outgoing = np.roll(ring, -1, axis=0) - ring
     lengths = np.linalg.norm(incoming, axis=1) * np.linalg.norm(outgoing, axis=1)
     cosine = np.einsum("ij,ij->i", incoming, outgoing) / np.maximum(lengths, 1e-12)
     return np.nonzero(cosine < np.cos(np.radians(corner_angle)))[0]
 
-
+# =======================================================================================
+# Function: _segment_pairs
+# Description: Turn a polyline into consecutive (start, end) pairs for GL "lines" mode.
+#
+# Inputs:
+#   points : np.ndarray
+#   closed : bool
+#
+# Outputs:
+#   return : np.ndarray
+# =======================================================================================
 def _segment_pairs(points: np.ndarray, closed: bool) -> np.ndarray:
-    """Turn a polyline into consecutive (start, end) pairs for GL "lines" mode."""
     ends = np.roll(points, -1, axis=0) if closed else points[1:]
     starts = points if closed else points[:-1]
     pairs = np.empty((2 * len(starts), points.shape[1]), dtype=np.float32)
@@ -201,8 +226,7 @@ def _segment_pairs(points: np.ndarray, closed: bool) -> np.ndarray:
     pairs[1::2] = ends
     return pairs
 
-
-# =================================================================================================
+# ====================================================================================================
 # Function: prism_mesh
 # Description: Extrudes a polygon (scene coordinates) between two heights: constrained Delaunay
 #              triangles for the top and bottom faces, two triangles per outline edge for the walls.
@@ -216,7 +240,7 @@ def _segment_pairs(points: np.ndarray, closed: bool) -> np.ndarray:
 #
 # Outputs:
 #   PrismMesh    : Triangles, per-face shade and outline [PrismMesh].
-# =================================================================================================
+# ====================================================================================================
 def prism_mesh(
     footprint: BaseGeometry,
     z_bottom: float,
@@ -225,7 +249,7 @@ def prism_mesh(
 ) -> PrismMesh:
     meshes = []
     for part in polygon_parts(footprint):
-        part = orient(part, sign=1.0)  # exterior CCW, holes CW -> (dy, -dx) points outwards
+        part = orient(part, sign=1.0)
         triangles = _triangulate(part)
         if len(triangles) == 0:
             continue
@@ -253,7 +277,6 @@ def prism_mesh(
                 continue
             following = np.roll(points, -1, axis=0)
             count = len(points)
-            # Four corners per wall quad: a-bottom, b-bottom, b-top, a-top.
             quad = np.empty((count, 4, 3))
             quad[:, 0, :2], quad[:, 0, 2] = points, z_bottom
             quad[:, 1, :2], quad[:, 1, 2] = following, z_bottom
@@ -294,8 +317,7 @@ def prism_mesh(
         )
     return PrismMesh.concatenate(meshes)
 
-
-# =================================================================================================
+# ==============================================================================================
 # Class: SectorLayer
 # Description: Horizontal slice of a sector between two flight levels with a single footprint.
 #
@@ -303,7 +325,7 @@ def prism_mesh(
 #   footprint    : Horizontal shape in scene coordinates [BaseGeometry].
 #   bottom_level : Lower flight level [float].
 #   top_level    : Upper flight level [float].
-# =================================================================================================
+# ==============================================================================================
 @dataclass
 class SectorLayer:
     footprint: BaseGeometry
@@ -313,13 +335,21 @@ class SectorLayer:
     def contains_level(self, flight_level: float) -> bool:
         return self.bottom_level <= flight_level < self.top_level
 
-
+# =========================================================================================
+# Function: _clean
+# Description: Close the hairline gaps left between neighbouring airblocks after a union.
+#
+# Inputs:
+#   footprint : BaseGeometry
+#   tolerance : float
+#
+# Outputs:
+#   return : BaseGeometry
+# =========================================================================================
 def _clean(footprint: BaseGeometry, tolerance: float) -> BaseGeometry:
-    """Close the hairline gaps left between neighbouring airblocks after a union."""
     if tolerance <= 0 or footprint.is_empty:
         return footprint
     return footprint.buffer(tolerance, join_style="mitre").buffer(-tolerance, join_style="mitre")
-
 
 # =================================================================================================
 # Function: stack_layers
@@ -363,8 +393,7 @@ def stack_layers(
         layers.append(SectorLayer(footprint, low, high))
     return layers
 
-
-# ============================================================================================
+# ===========================================================================
 # Function: outline_pairs
 # Description: Outline of a polygon at a fixed height, as GL "lines" pairs.
 #
@@ -374,7 +403,7 @@ def stack_layers(
 #
 # Outputs:
 #   np.ndarray: Consecutive (start, end) pairs [np.ndarray (k, 3) float32].
-# ============================================================================================
+# ===========================================================================
 def outline_pairs(footprint: BaseGeometry, z: float) -> np.ndarray:
     pairs = []
     for part in polygon_parts(footprint):
@@ -388,8 +417,7 @@ def outline_pairs(footprint: BaseGeometry, z: float) -> np.ndarray:
         return np.zeros((0, 3), dtype=np.float32)
     return np.concatenate(pairs).astype(np.float32)
 
-
-# ======================================================================================
+# ========================================================================================
 # Class: PickVolume
 # Description: One sector volume in scene coordinates, used to find what the mouse hits.
 #
@@ -398,14 +426,13 @@ def outline_pairs(footprint: BaseGeometry, z: float) -> np.ndarray:
 #   footprint   : Horizontal shape in scene coordinates [BaseGeometry].
 #   z_bottom    : Lower height [float].
 #   z_top       : Upper height [float].
-# ======================================================================================
+# ========================================================================================
 @dataclass
 class PickVolume:
     sector_name: str
     footprint: BaseGeometry
     z_bottom: float
     z_top: float
-
 
 # ======================================================================================================
 # Function: pick_volume
@@ -450,7 +477,6 @@ def pick_volume(
 
     start = origin[:2] + t_enter[candidates, None] * direction[:2]
     end = origin[:2] + t_exit[candidates, None] * direction[:2]
-    # A vertical ray projects to a point; stretch it a tiny bit so it stays a valid line.
     degenerate = np.linalg.norm(end - start, axis=1) < 1e-9
     end[degenerate] += 1e-6
     lines = shapely.linestrings(np.stack((start, end), axis=1))
@@ -474,18 +500,33 @@ def pick_volume(
             best = (volumes[index], t)
     return best
 
-
-# ---------------------------------------------------------------------------
-# Traffic
-# ---------------------------------------------------------------------------
 _REFERENCE_ORDINAL = date(2000, 1, 1).toordinal()
 
-
+# ==========================================================================================
+# Function: to_seconds
+# Description: Seconds since 2000-01-01, ignoring time zones like the rest of the project.
+#
+# Inputs:
+#   moment : datetime
+#
+# Outputs:
+#   return : float
+# ==========================================================================================
 def to_seconds(moment: datetime) -> float:
-    """Seconds since 2000-01-01, ignoring time zones like the rest of the project."""
     return _day_time_seconds(moment.date(), moment.time())
 
 
+# ========================================================
+# Function: _day_time_seconds
+# Description: Performs the  day time seconds operation.
+#
+# Inputs:
+#   day : date
+#   moment : time
+#
+# Outputs:
+#   return : float
+# ========================================================
 def _day_time_seconds(day: date, moment: time) -> float:
     return (
         (day.toordinal() - _REFERENCE_ORDINAL) * 86400.0
@@ -495,11 +536,16 @@ def _day_time_seconds(day: date, moment: time) -> float:
         + moment.microsecond / 1e6
     )
 
-
-# ===================================================================================
+# ====================================================================================
 # Class: TrafficSnapshot
 # Description: Positions of the airborne flights at one moment (minutes of arc, FL).
-# ===================================================================================
+#
+# Attributes:
+#   flight_identifiers : Flight identifiers [np.ndarray].
+#   longitude          : Longitude coordinate of the aircraft position [np.ndarray].
+#   latitude           : Latitude coordinate of the aircraft position [np.ndarray].
+#   flight_level       : Flight level of the aircraft position [np.ndarray].
+# ====================================================================================
 @dataclass
 class TrafficSnapshot:
     flight_identifiers: np.ndarray
@@ -510,8 +556,7 @@ class TrafficSnapshot:
     def __len__(self) -> int:
         return len(self.flight_identifiers)
 
-
-# ===================================================================================================
+# =========================================================================================================
 # Class: TrafficIndex
 # Description: Column arrays of every SO6 segment so that aircraft positions can be interpolated
 #              at any time with a few vectorised numpy operations.
@@ -523,7 +568,16 @@ class TrafficSnapshot:
 #   positions_at : Positions of all airborne flights at a moment [TrafficSnapshot].
 #   path         : Polyline of one flight between two moments [np.ndarray (n, 3): lon, lat, FL].
 #   position     : Position of one flight at a moment [np.ndarray (3,) | None].
-# ===================================================================================================
+#
+# Attributes:
+#   call_signs : Call sign associated with each flight identifier [dict[int, str]].
+#   _slices    : Start and end indexes of each flight in the indexed arrays [dict[int, tuple[int, int]]].
+#   _flight    : Flight identifiers for the indexed trajectory segments.
+#   _t0        : Start timestamps of the indexed trajectory segments.
+#   _t1        : End timestamps of the indexed trajectory segments.
+#   _start     : Start positions or offsets used for interpolation.
+#   _end       : End positions or offsets used for interpolation.
+# =========================================================================================================
 class TrafficIndex:
     def __init__(self, trajectories: Iterable[Trajectory]) -> None:
         seconds_cache: dict[tuple[date, time], float] = {}
@@ -577,9 +631,7 @@ class TrafficIndex:
         return self._start[indexes] + fraction * (self._end[indexes] - self._start[indexes])
 
     def _active_indexes(self, t: float) -> np.ndarray:
-        """Segment covering t of every flight in the air at t (at most one per flight)."""
         indexes = np.nonzero((self._t0 <= t) & (t < self._t1))[0]
-        # A flight has at most one segment covering t; keep the first one just in case.
         _, unique = np.unique(self._flight[indexes], return_index=True)
         return indexes[unique]
 
@@ -595,12 +647,6 @@ class TrafficIndex:
         )
 
     def trails_at(self, moment: datetime, seconds: float) -> np.ndarray:
-        """Where every airborne aircraft has been during the last *seconds* before *moment*.
-
-        Returned as GL "lines" pairs (2k x 3: longitude, latitude, flight level). The trail
-        follows the current segment and, when it is shorter than *seconds*, the previous
-        segment of the same flight too (one level back is enough for short trails).
-        """
         t = to_seconds(moment)
         indexes = self._active_indexes(t)
         if len(indexes) == 0 or seconds <= 0:
@@ -649,17 +695,7 @@ class TrafficIndex:
             return None
         return self._interpolate(covering[:1], np.array([t]))[0]
 
-
-# ===================================================================================================
-# Vertical section (cross-section along a line drawn on the ground)
-#
-# A section goes from A to B on the ground, in scene coordinates (nautical miles). A point of the
-# scene is described by its distance along A->B ("d", 0 at A) and its signed lateral offset from
-# the line ("off", positive to the left of A->B). Aircraft and trajectories are shown when they lie
-# inside a corridor |off| <= corridor around the line.
-# ===================================================================================================
-
-# ==================================================================================
+# =======================================================================================
 # Function: ground_point
 # Description: Intersection of a view ray with the horizontal plane z = height.
 #
@@ -669,7 +705,7 @@ class TrafficIndex:
 #
 # Outputs:
 #   tuple | None      : (x, y) of the hit, None when the ray is parallel or points away.
-# ==================================================================================
+# =======================================================================================
 def ground_point(origin: np.ndarray, direction: np.ndarray, height: float = 0.0) -> tuple[float, float] | None:
     dz = float(direction[2])
     if abs(dz) < 1e-12:
@@ -680,11 +716,16 @@ def ground_point(origin: np.ndarray, direction: np.ndarray, height: float = 0.0)
     point = origin + t * direction
     return float(point[0]), float(point[1])
 
-
-# ==================================================================================
+# =============================================================================================
 # Class: SectionLine
 # Description: The line A->B of a vertical section and the conversions to section coordinates.
-# ==================================================================================
+#
+# Attributes:
+#   ax : Ax [float].
+#   ay : Ay [float].
+#   bx : Bx [float].
+#   by : By [float].
+# =============================================================================================
 @dataclass(frozen=True)
 class SectionLine:
     ax: float
@@ -703,14 +744,12 @@ class SectionLine:
         return (self.bx - self.ax) / length, (self.by - self.ay) / length
 
     def project(self, x, y) -> tuple[np.ndarray, np.ndarray]:
-        """(distance along A->B, signed lateral offset) of scene points."""
         ux, uy = self._unit()
         dx = np.asarray(x, dtype=np.float64) - self.ax
         dy = np.asarray(y, dtype=np.float64) - self.ay
         return dx * ux + dy * uy, ux * dy - uy * dx
 
     def intervals(self, footprint: BaseGeometry) -> list[tuple[float, float]]:
-        """Parts of the line inside a footprint, as sorted (d0, d1) distances."""
         if self.length <= 0 or footprint is None or footprint.is_empty:
             return []
         line = shapely.LineString([(self.ax, self.ay), (self.bx, self.by)])
@@ -728,7 +767,6 @@ class SectionLine:
             if d1 - d0 > 1e-6:
                 result.append((max(0.0, d0), min(self.length, d1)))
         result.sort()
-        # Join pieces that touch (a footprint made of neighbouring polygons).
         joined: list[tuple[float, float]] = []
         for d0, d1 in result:
             if joined and d0 <= joined[-1][1] + 1e-6:
@@ -738,11 +776,6 @@ class SectionLine:
         return joined
 
     def clip_pairs(self, pairs: np.ndarray, corridor: float) -> np.ndarray:
-        """Clip line pairs (2k x 3: x, y, flight level) to the corridor of the section.
-
-        Returns the visible parts as pairs (2m x 2: distance, flight level), using a vectorised
-        Liang-Barsky clip against the rectangle 0 <= d <= length, |off| <= corridor.
-        """
         pairs = np.asarray(pairs, dtype=np.float64)
         if len(pairs) < 2 or self.length <= 0:
             return np.zeros((0, 2))
@@ -775,8 +808,7 @@ class SectionLine:
             result[column::2, 1] = fl0[keep] + t * (fl1[keep] - fl0[keep])
         return result
 
-
-# ==================================================================================
+# ===============================================================================================
 # Function: section_rectangles
 # Description: Cut of a sector by a vertical section: one rectangle per part of the line inside
 #              each layer of the sector.
@@ -787,7 +819,7 @@ class SectionLine:
 #
 # Outputs:
 #   list   : (d0, d1, bottom FL, top FL) rectangles [list[tuple[float, float, float, float]]].
-# ==================================================================================
+# ===============================================================================================
 def section_rectangles(line: SectionLine, layers) -> list[tuple[float, float, float, float]]:
     rectangles = []
     for footprint, bottom, top in layers:

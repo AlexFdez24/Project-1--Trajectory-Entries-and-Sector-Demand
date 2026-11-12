@@ -10,42 +10,63 @@ from src.models.sectors import Airspace, OperationalSector
 from src.models.trajectory import Trajectory, TrajectorySegment
 from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 
-
+# ===========================================================================
+# Class: TrackPoint
+# Description: Represents a sampled point along a flight trajectory.
+#
+# Attributes:
+#   moment       : Timestamp of the sampled trajectory position [datetime].
+#   latitude     : Latitude coordinate of the aircraft position [float].
+#   longitude    : Longitude coordinate of the aircraft position [float].
+#   flight_level : Flight level of the aircraft position [float].
+# ===========================================================================
 @dataclass(frozen=True)
 class TrackPoint:
     moment: datetime
-    latitude: float  # SO6 coordinate: arc minutes, like ARE sector coordinates
+    latitude: float
     longitude: float
     flight_level: float
 
-
+# ========================================================================================
+# Class: ExitAssessment
+# Description: Stores the evidence-based explanation assigned to a detected sector exit.
+#
+# Attributes:
+#   kind        : Machine-readable category assigned to the exit assessment [str].
+#   label       : Short human-readable title for the exit assessment [str].
+#   description : Detailed explanation supporting the exit assessment [str].
+# ========================================================================================
 @dataclass(frozen=True)
 class ExitAssessment:
-    """Evidence-based display label, not a modification to detected entries."""
-
     kind: str
     label: str
     description: str
 
-
+# ======================================================================================================
+# Function: classify_exit_reason
+# Description: Explain an existing exit timestamp using COS/CFG and nearby SO6 legs. The detector uses
+#              the earliest geometric exit or sector deactivation. Endpoints at a COS boundary are
+#              therefore *not necessarily* crossings. A geometric crossing is reported only if SO6
+#              positions immediately on either side of the timestamp confirm inside -> outside the 3D
+#              volume. Otherwise return a conservative label rather than guessing.
+#
+# Inputs:
+#   entry : Entry
+#   trajectory : Trajectory
+#   sector : not specified
+#   airspace : Airspace
+#
+# Outputs:
+#   return : ExitAssessment
+# ======================================================================================================
 def classify_exit_reason(
     entry: Entry,
     trajectory: Trajectory,
     sector,
     airspace: Airspace,
 ) -> ExitAssessment:
-    """Explain an existing exit timestamp using COS/CFG and nearby SO6 legs.
-
-    The detector uses the earliest geometric exit or sector deactivation.
-    Endpoints at a COS boundary are therefore *not necessarily* crossings.
-    A geometric crossing is reported only if SO6 positions immediately on
-    either side of the timestamp confirm inside -> outside the 3D volume.
-    Otherwise return a conservative label rather than guessing.
-    """
     exit_at = entry.exit_time
 
-    # Use the same merged active intervals as the validated detector: if a
-    # configuration changes but keeps the sector, this is NOT deactivation.
     interval = next(
         (
             (start, end)
@@ -105,7 +126,6 @@ def classify_exit_reason(
                     "crossing the horizontal sector boundary.",
                 )
 
-    # The detector also closes a tracked visit at its final recorded point.
     if trajectory.segments:
         _, last = segment_endpoints(trajectory.segments[-1])
         if exit_at == last.moment:
@@ -122,7 +142,17 @@ def classify_exit_reason(
         "The marker must not be interpreted as a confirmed physical exit.",
     )
 
-
+# ==================================================================================
+# Class: Hotspot
+# Description: Represents a sector and time window identified as a demand hotspot.
+#
+# Attributes:
+#   sector   : Name of the sector associated with the demand record [str].
+#   start    : Start of the time window [datetime].
+#   end      : End of the time window [datetime].
+#   entries  : Number of aircraft entries during the time window [int].
+#   capacity : Available or configured sector capacity [float].
+# ==================================================================================
 @dataclass(frozen=True)
 class Hotspot:
     sector: str
@@ -139,7 +169,18 @@ class Hotspot:
     def excess(self) -> float:
         return self.entries - self.capacity
 
-
+# =============================================================================
+# Class: ConfigurationChange
+# Description: Represents an operational sector-configuration change.
+#
+# Attributes:
+#   minute  : Minute offset at which the configuration change occurs [int].
+#   centre  : Air traffic control centre associated with the change [str].
+#   before  : Configuration active before the change [str | None].
+#   after   : Configuration active after the change [str | None].
+#   added   : Sectors added by the configuration change [tuple[str, ...]].
+#   removed : Sectors removed by the configuration change [tuple[str, ...]].
+# =============================================================================
 @dataclass(frozen=True)
 class ConfigurationChange:
     minute: int
@@ -161,20 +202,27 @@ class ConfigurationChange:
         suffix = "  ·  " + "  ·  ".join(changes) if changes else ""
         return f"{self.centre}: {before} → {after}{suffix}"
 
-
+# =========================================================================================================
+# Function: flight_inspector_display_sector
+# Description: Return a *display-only* sector for the flight's vertical interval. This is a 2D projection
+#              of the airblocks intersecting the FL range between entry and end-of-stay. It is
+#              deliberately NOT a single-FL slice. Closed boundaries here are only for drawing: an end
+#              point exactly at the top of a volume must not make the sector vanish. The operational
+#              detector still uses its original half-open vertical intervals.
+#
+# Inputs:
+#   sector : OperationalSector | None
+#   entry_position : TrackPoint | None
+#   exit_position : TrackPoint | None
+#
+# Outputs:
+#   return : OperationalSector | None
+# =========================================================================================================
 def flight_inspector_display_sector(
     sector: OperationalSector | None,
     entry_position: TrackPoint | None,
     exit_position: TrackPoint | None,
 ) -> OperationalSector | None:
-    """Return a *display-only* sector for the flight's vertical interval.
-
-    This is a 2D projection of the airblocks intersecting the FL range
-    between entry and end-of-stay. It is deliberately NOT a single-FL slice.
-    Closed boundaries here are only for drawing: an end point exactly at
-    the top of a volume must not make the sector vanish. The operational
-    detector still uses its original half-open vertical intervals.
-    """
     if sector is None:
         return None
 
@@ -202,7 +250,16 @@ def flight_inspector_display_sector(
         elementary_sector_names=list(sector.elementary_sector_names),
     )
 
-
+# ===========================================================================
+# Function: segment_endpoints
+# Description: Returns the start and end positions of a trajectory segment.
+#
+# Inputs:
+#   segment : TrajectorySegment
+#
+# Outputs:
+#   return : tuple[TrackPoint, TrackPoint]
+# ===========================================================================
 def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoint]:
     return (
         TrackPoint(datetime.combine(segment.date_begin, segment.time_begin),
@@ -211,9 +268,18 @@ def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoin
                    segment.lat_end, segment.lon_end, segment.fl_end),
     )
 
-
+# ======================================================================================
+# Function: position_at
+# Description: Interpolate within an existing SO6 leg; never extrapolate across gaps.
+#
+# Inputs:
+#   trajectory : Trajectory
+#   moment : datetime
+#
+# Outputs:
+#   return : TrackPoint | None
+# ======================================================================================
 def position_at(trajectory: Trajectory, moment: datetime) -> TrackPoint | None:
-    """Interpolate within an existing SO6 leg; never extrapolate across gaps."""
     for segment in trajectory.segments:
         beginning, end = segment_endpoints(segment)
         if beginning.moment <= moment <= end.moment:
@@ -227,11 +293,21 @@ def position_at(trajectory: Trajectory, moment: datetime) -> TrackPoint | None:
             )
     return None
 
-
+# ===============================================================================
+# Function: relevant_segments
+# Description: Use a local SO6 route excerpt, not an entire continental flight.
+#
+# Inputs:
+#   trajectory : Trajectory
+#   entry : Entry
+#   padding_minutes : int = 15
+#
+# Outputs:
+#   return : list[TrajectorySegment]
+# ===============================================================================
 def relevant_segments(
     trajectory: Trajectory, entry: Entry, padding_minutes: int = 15
 ) -> list[TrajectorySegment]:
-    """Use a local SO6 route excerpt, not an entire continental flight."""
     begin = entry.entry_time - timedelta(minutes=padding_minutes)
     end = entry.exit_time + timedelta(minutes=padding_minutes)
     result = []
@@ -241,27 +317,33 @@ def relevant_segments(
             result.append(segment)
     return result
 
-
+# ========================================================================================================
+# Function: configuration_changes
+# Description: Return COS events that change the operational sectors visible at a given FL. The optional
+#              flight_level uses exactly the same half-open vertical rule as Overview
+#              (Volume.contains_level). A transition is omitted if the *visible* set of operational
+#              sector names is identical before and after it, even if COS changes configuration names or
+#              sectors at other flight levels. With flight_level=None the original, unfiltered COS event
+#              list is retained for backwards compatibility. Neither Window nor Step modifies COS events:
+#              they affect traffic analysis/sampling, whereas events have exact times. COS periods use
+#              half-open [start, end); their end includes the source's final minute, as implemented in
+#              OpeningPeriod.end.
+#
+# Inputs:
+#   airspace : Airspace
+#   day : date
+#   centre : str | None = None
+#   flight_level : int | None = None
+#
+# Outputs:
+#   return : list[ConfigurationChange]
+# ========================================================================================================
 def configuration_changes(
     airspace: Airspace,
     day: date,
     centre: str | None = None,
     flight_level: int | None = None,
 ) -> list[ConfigurationChange]:
-    """Return COS events that change the operational sectors visible at a given FL.
-
-    The optional flight_level uses exactly the same half-open vertical rule as
-    Overview (Volume.contains_level). A transition is omitted if the *visible*
-    set of operational sector names is identical before and after it, even if
-    COS changes configuration names or sectors at other flight levels.
-
-    With flight_level=None the original, unfiltered COS event list is retained
-    for backwards compatibility. Neither Window nor Step modifies COS events:
-    they affect traffic analysis/sampling, whereas events have exact times.
-
-    COS periods use half-open [start, end); their end includes the source's
-    final minute, as implemented in OpeningPeriod.end.
-    """
     start = datetime.combine(day, datetime.min.time())
     end = start + timedelta(days=1)
     periods_by_centre = defaultdict(list)
@@ -269,8 +351,6 @@ def configuration_changes(
         if (centre is None or period.acc_name == centre) and period.start < end and period.end > start:
             periods_by_centre[period.acc_name].append(period)
 
-    # Cache the FL check across all configurations and timestamps. Do not
-    # calculate polygons: Overview only checks the sector's vertical volumes.
     visible_by_name: dict[str, bool] = {}
 
     def visible_sectors(config) -> set[str]:
@@ -311,7 +391,6 @@ def configuration_changes(
             old_sectors = visible_sectors(old)
             new_sectors = visible_sectors(new)
             if flight_level is not None and old_sectors == new_sectors:
-                # No visible difference at this FL: do not draw a marker.
                 continue
             events.append(ConfigurationChange(
                 minute=int((moment - start).total_seconds() // 60),
@@ -323,7 +402,26 @@ def configuration_changes(
             ))
     return sorted(events, key=lambda e: (e.minute, e.centre))
 
-
+# ======================================================================================================
+# Function: find_daily_hotspots
+# Description: Rank sampled windows by demand/capacity for sectors *active at window start*. The flight
+#              level only filters visible sectors (as in Overview): entries at ALL levels are counted.
+#              Windows are [start, start+window).
+#
+# Inputs:
+#   airspace : Airspace
+#   entry_index : EntryWindowIndex
+#   capacity_by_sector : Mapping[str, float]
+#   day : date
+#   window_minutes : int
+#   step_minutes : int
+#   centre : str | None = None
+#   flight_level : int | None = None
+#   limit : int = 100
+#
+# Outputs:
+#   return : list[Hotspot]
+# ======================================================================================================
 def find_daily_hotspots(
     airspace: Airspace,
     entry_index: EntryWindowIndex,
@@ -335,11 +433,6 @@ def find_daily_hotspots(
     flight_level: int | None = None,
     limit: int = 100,
 ) -> list[Hotspot]:
-    """Rank sampled windows by demand/capacity for sectors *active at window start*.
-
-    The flight level only filters visible sectors (as in Overview): entries
-    at ALL levels are counted. Windows are [start, start+window).
-    """
     if window_minutes <= 0 or step_minutes <= 0:
         raise ValueError("Window and step must be positive")
     day_start = datetime.combine(day, datetime.min.time())
@@ -375,6 +468,5 @@ def find_daily_hotspots(
             count = entry_index.count(name, point, end)
             if count:
                 results.append(Hotspot(name, point, end, count, capacity))
-    # First the largest relative excess, then absolute excess, then demand.
     results.sort(key=lambda h: (-h.utilisation, -h.excess, -h.entries, h.start, h.sector))
     return results[:limit]

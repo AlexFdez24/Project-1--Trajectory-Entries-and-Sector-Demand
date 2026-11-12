@@ -1,19 +1,9 @@
-"""
-Export trajectory entry results to CSV.
-
-The project requires an entry results file with at least:
-  Trajectory | Sector name | Entry time | Exit time | Duration
-
-This module writes that CSV from a list[Entry].
-"""
-
 from __future__ import annotations
 
 import csv
 from pathlib import Path
 
 from src.models.entry import Entry
-
 
 _HEADERS = [
     "Trajectory",
@@ -23,12 +13,33 @@ _HEADERS = [
     "Duration_s",
 ]
 
-
+# =============================================
+# Function: _format_time
+# Description: Format a datetime as HH:MM:SS.
+#
+# Inputs:
+#   dt : not specified
+#
+# Outputs:
+#   return : str
+# =============================================
 def _format_time(dt) -> str:
-    """Format a datetime as HH:MM:SS."""
     return dt.strftime("%H:%M:%S")
 
-
+# =======================================================
+# Function: export_entries_csv
+# Description: Write *entries* to a CSV file at *path*.
+#
+# Inputs:
+#   entries : list[Entry]
+#   path : str | Path
+#   delimiter : str = ';'
+#   sort : bool = True
+#   include_date : bool = False
+#
+# Outputs:
+#   return : Path
+# =======================================================
 def export_entries_csv(
     entries: list[Entry],
     path: str | Path,
@@ -37,7 +48,6 @@ def export_entries_csv(
     sort: bool = True,
     include_date: bool = False,
 ) -> Path:
-    """Write *entries* to a CSV file at *path*."""
     path = Path(path)
 
     if sort:

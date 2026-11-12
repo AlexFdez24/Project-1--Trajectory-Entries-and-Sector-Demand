@@ -19,7 +19,21 @@ from src.models.sectors import (
 
 COLLAPSED_SECTOR_TYPES = {"CS", "CRSA", "CLUS", "CRAS"}
 
-
+# ================================================================================
+# Function: build_airspace
+# Description: Join the parsed ARE, SLS, SPC, CFG and COS data into one Airspace
+#
+# Inputs:
+#   airblocks : Sequence[Airblock]
+#   sector_list : Sequence[SectorListRecord]
+#   spc_file : SpcFile | None = None
+#   configuration_file : ConfigurationFile | None = None
+#   opening_scheme_file : OpeningSchemeFile | None = None
+#   acc_filter : Iterable[str] | None = None
+#
+# Outputs:
+#   return : Airspace
+# ================================================================================
 def build_airspace(
     airblocks: Sequence[Airblock],
     sector_list: Sequence[SectorListRecord],
@@ -28,7 +42,6 @@ def build_airspace(
     opening_scheme_file: OpeningSchemeFile | None = None,
     acc_filter: Iterable[str] | None = None,
 ) -> Airspace:
-    """Join the parsed ARE, SLS, SPC, CFG and COS data into one Airspace"""
     selected_accs = set(acc_filter) if acc_filter is not None else None
     unresolved: set[str] = set()
 
@@ -60,7 +73,6 @@ def build_airspace(
             if record.airspace_type not in COLLAPSED_SECTOR_TYPES:
                 continue
 
-            # CFG references the SPC identifier (airspace_id), not its descriptive name
             sector_id = record.airspace_id
             collapsed_sectors[sector_id] = CollapsedSector(
                 name=sector_id,
@@ -124,7 +136,21 @@ def build_airspace(
         unresolved_names=sorted(unresolved),
     )
 
-
+# =========================================================================
+# Function: load_airspace
+# Description: Parse the input files and build the linked Airspace model.
+#
+# Inputs:
+#   are_path : str | Path
+#   sls_path : str | Path
+#   spc_path : str | Path | None = None
+#   cfg_path : str | Path | None = None
+#   cos_path : str | Path | None = None
+#   acc_filter : Iterable[str] | None = None
+#
+# Outputs:
+#   return : Airspace
+# =========================================================================
 def load_airspace(
     are_path: str | Path,
     sls_path: str | Path,
@@ -133,7 +159,6 @@ def load_airspace(
     cos_path: str | Path | None = None,
     acc_filter: Iterable[str] | None = None,
 ) -> Airspace:
-    """Parse the input files and build the linked Airspace model."""
     from src.parsers.are_parser import parse_are
     from src.parsers.cfg_parser import parse_cfg
     from src.parsers.cos_parser import parse_cos
