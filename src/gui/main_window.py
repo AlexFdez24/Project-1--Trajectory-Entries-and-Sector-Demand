@@ -3406,7 +3406,10 @@ class MainWindow(QMainWindow):
         # (for example in a shorter 3D canvas). Always restore its natural
         # size when enough space is available; otherwise it can remain
         # compressed and labels/values start to overlap.
-        max_height = max(180, height - 2 * margin)
+        # Never allow the card to extend over the vertical section, even
+        # when the splitter leaves the 3D canvas very short. The card's inner
+        # QScrollArea preserves the full content and adds a scrollbar.
+        max_height = max(1, height - 2 * margin)
         preferred_height = self.sector_card.preferred_height()
         if max_height >= preferred_height:
             if self.sector_card.maximumHeight() != 16777215:

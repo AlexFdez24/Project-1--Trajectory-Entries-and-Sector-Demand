@@ -367,6 +367,10 @@ class SectorMapSwitcher(QWidget):
             return False
         self.map_3d = view
         view.sector_clicked.connect(self.sector_clicked.emit)
+        # Opening/closing/resizing the section changes the height of the GL
+        # canvas without resizing this outer widget. Notify MainWindow so an
+        # already-open card becomes compact and scrollable immediately.
+        view.canvas.viewport_resized.connect(self.view_changed.emit)
         # The sector card lives above the view-switcher's stack. An expanded
         # vertical profile must cover it, but closing the profile restores it.
         view.section_view.expand_toggled.connect(self.section_expanded_changed.emit)
@@ -383,7 +387,10 @@ class SectorMapSwitcher(QWidget):
         panel_action.setDefaultWidget(view.options_panel)
         self.options_menu.addAction(panel_action)
         # Camera and section actions need the map immediately after clicking.
-        for button in (view.section_button, view.top_view_button, view.tilted_view_button):
+        for button in (
+            view.section_button, view.top_view_button,
+            view.tilted_view_button, view.side_view_button,
+        ):
             button.clicked.connect(self.options_menu.close)
         # Replay the current state into the new view.
         if self._last_trajectories is not None:

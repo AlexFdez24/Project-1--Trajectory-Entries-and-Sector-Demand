@@ -474,6 +474,7 @@ class _SceneCanvas(gl.GLViewWidget):
     hovered = Signal(QPointF)
     left = Signal()
     camera_changed = Signal()  # Zoom/pan/rotation: request sharper tiles after a debounce.
+    viewport_resized = Signal()  # The sector card must follow the visible canvas, not the stack.
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -499,6 +500,7 @@ class _SceneCanvas(gl.GLViewWidget):
         super().resizeEvent(event)
         self.position_osm_attribution()
         self.camera_changed.emit()
+        self.viewport_resized.emit()
 
     def set_zoom_reference(self, fit_distance: float) -> None:
         """Set allowed zoom range from the current Fit (may change with sector area)."""
@@ -578,28 +580,19 @@ class _SceneCanvas(gl.GLViewWidget):
         return super().event(event)
 
     def orbit(self, azim: float, elev: float) -> None:
-        """Keep mouse rotation upright at every zoom level.
+        """Orbit freely through 360° horizontally, keeping the camera above ground.
 
-        Limiting elevation alone still allows a 180-degree horizontal turn,
-        which makes the map appear upside down when viewed from above.
-        Restrict azimuth around the default north-up orientation as well.
+        Elevation can reach 0° (an eye-level, horizontal view of the sector)
+        and 90° (top-down). Avoid negative elevation so dragging cannot flip
+        the view upside down. Azimuth has no stop in either direction.
         """
         current_elev = float(self.opts["elevation"])
-        allowed_elev = max(10.0 - current_elev, min(90.0 - current_elev, elev))
-
-        # Keep up to 75 degrees of horizontal orbit either side of the
-        # initial view (-90 degrees), without allowing a full half-turn.
-        # Normalise angles to handle older camera states and wraparound.
-        initial_azimuth = -90.0
-        max_turn = 75.0
-        current_offset = (
-            (float(self.opts["azimuth"]) - initial_azimuth + 180.0) % 360.0
-        ) - 180.0
-        target_offset = max(-max_turn, min(max_turn, current_offset + azim))
-        allowed_azim = target_offset - current_offset
-
-        if allowed_azim or allowed_elev:
-            super().orbit(allowed_azim, allowed_elev)
+        allowed_elev = max(-current_elev, min(90.0 - current_elev, elev))
+        if azim or allowed_elev:
+            super().orbit(azim, allowed_elev)
+            # Keep angles bounded numerically after repeated full rotations,
+            # without introducing a discontinuity in the rendered orientation.
+            self.opts["azimuth"] = float(self.opts["azimuth"]) % 360.0
             self.camera_changed.emit()
 
     def paintGL(self) -> None:
@@ -996,6 +989,12 @@ class SectorMap3DView(QWidget):
         self.tilted_view_button = QPushButton("Tilted")
         self.tilted_view_button.setObjectName("mapButton")
         self.tilted_view_button.clicked.connect(lambda: self.set_view_angle(35.0))
+        self.side_view_button = QPushButton("Side")
+        self.side_view_button.setObjectName("mapButton")
+        self.side_view_button.setToolTip("Horizontal view (0° elevation); drag to orbit 360°")
+        self.side_view_button.clicked.connect(
+            lambda: self.set_view_angle(0.0, preserve_azimuth=True)
+        )
         self.section_button = QPushButton("Section")
         self.section_button.setObjectName("mapButton")
         self.section_button.setCheckable(True)
@@ -1003,7 +1002,10 @@ class SectorMap3DView(QWidget):
         self.section_button.setStyleSheet(
             styles.SECTION_BUTTON_CHECKED_QSS
         )
-        for button in (self.section_button, self.top_view_button, self.tilted_view_button):
+        for button in (
+            self.section_button, self.top_view_button,
+            self.tilted_view_button, self.side_view_button,
+        ):
             view_buttons.addWidget(button)
         options_layout.addLayout(view_buttons)
 
@@ -1229,8 +1231,10 @@ class SectorMap3DView(QWidget):
     def zoom_out(self) -> None:
         self.canvas.zoom_by_factor(1.18)
 
-    def set_view_angle(self, elevation: float) -> None:
-        self.canvas.setCameraPosition(elevation=elevation, azimuth=-90.0)
+    def set_view_angle(self, elevation: float, *, preserve_azimuth: bool = False) -> None:
+        azimuth = float(self.canvas.opts["azimuth"]) if preserve_azimuth else -90.0
+        self.canvas.setCameraPosition(elevation=elevation, azimuth=azimuth)
+        self.canvas.camera_changed.emit()
 
     # ------------------------------------------------------------------
     # Update scheduling
