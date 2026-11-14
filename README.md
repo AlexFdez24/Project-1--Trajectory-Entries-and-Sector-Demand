@@ -1,15 +1,4 @@
-<div align="center">
-  <img src="assets/app_icon.png" alt="Trajectory, Entries and Sector Demand icon" width="104">
-
 # Project 1 — Trajectory, Entries and Sector Demand
-
-**A desktop application for airspace visualization, flight trajectory analysis, sector entry detection and air traffic demand assessment.**
-
-Python 3.12 · PySide6 · Shapely · NumPy · pyqtgraph / OpenGL
-
-</div>
-
----
 
 ## Overview
 
@@ -31,7 +20,7 @@ The application provides an interactive **2D/3D desktop interface** for inspecti
 
 ## Requirements
 
-- **Python 3.12** (recommended development version).
+- **Python 3.14** (recommended development version).
 - **OpenGL 2.1+** and compatible graphics drivers to use the 3D view. The 2D mode can still be used if 3D is unavailable.
 - Internet access is **optional** for the application itself, but needed to fetch OpenStreetMap tiles that have not already been cached.
 
@@ -55,14 +44,14 @@ The `requirements.txt` file includes the Python packages used by the project:
 **macOS / Linux**
 
 ```bash
-python3.12 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-py -3.12 -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
