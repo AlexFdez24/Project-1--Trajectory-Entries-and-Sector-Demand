@@ -26,14 +26,15 @@ The application provides an interactive **2D/3D desktop interface** for inspecti
 
 The `requirements.txt` file includes the Python packages used by the project:
 
-| Package     | Purpose                                |
-| ----------- | -------------------------------------- |
-| `PySide6`   | Desktop graphical interface            |
-| `Shapely`   | Sector geometry and spatial operations |
-| `NumPy`     | Numerical processing                   |
-| `pyqtgraph` | Interactive 3D visualization           |
-| `PyOpenGL`  | OpenGL rendering support               |
-| `pytest`    | Automated tests                        |
+| Package      | Purpose                                |
+| ------------ | -------------------------------------- |
+| `PySide6`    | Desktop graphical interface            |
+| `Shapely`    | Sector geometry and spatial operations |
+| `NumPy`      | Numerical processing                   |
+| `pyqtgraph`  | Interactive 3D visualization           |
+| `PyOpenGL`   | OpenGL rendering support               |
+| `pytest`     | Automated tests                        |
+| `pytest-cov` | Code coverage reports                  |
 
 ## Installation
 
@@ -170,48 +171,127 @@ A sector is marked **overloaded** when usage is strictly greater than 100%. If c
 
 ```text
 .
-├── main.py                     # Application entry point
-├── requirements.txt            # Python dependencies
+├── main.py                       # Application entry point
+├── requirements.txt              # Python dependencies
+├── pytest.ini                    # Test discovery and markers
 ├── assets/
-│   └── app_icon.png             # Application icon
-├── data/                        # Example airspace, trajectory and capacity inputs
+│   └── app_icon.png              # Application icon
+├── data/                         # Example inputs
 ├── src/
-│   ├── parsers/                 # ARE, SLS, SPC, CFG, COS, SO6, CSV and ACCS readers
-│   ├── models/                  # Airspace, trajectory, entry, capacity and demand models
-│   ├── services/                # Airspace building, detection, demand, 3D scene, exports
-│   └── gui/                     # Main window, 2D/3D maps, sections and analysis dialogs
-├── tests/                       # Automated tests
-└── check_sector.py              # Additional sector-checking utility
+│   ├── parsers/                  # Input file readers
+│   ├── models/                   # Airspace, trajectory, entry and demand data
+│   ├── services/                 # Detection, demand, exports and 3D scene
+│   └── gui/                      # Main window, maps and analysis widgets
+├── tests/
+│   ├── conftest.py               # Shared fixtures and test options
+│   ├── unit/                     # Unit tests
+│   ├── integration/              # Integration tests
+│   ├── system/                   # System tests and regression
+│   ├── acceptance/               # Requirements-based acceptance tests
+│   └── gui/                      # Graphical interface tests
+└── check_sector.py               # Additional sector-checking utility
 ```
 
 ### Processing flow
 
 ```mermaid
 flowchart TD
-    A[Input files] --> B[Parsers]
-    B --> C[Airspace and trajectory models]
-    C --> D[Trajectory entry detector]
-    D --> E[Entry results]
-    E --> F[Demand calculator]
-    C --> F
-    F --> G[Demand and capacity results]
-    C --> H[2D / 3D interface]
-    E --> H
-    G --> H
-    E --> I[Entry CSV exports]
-    G --> J[Demand CSV exports]
+   A[Input files] --> B[Parsers]
+   B --> C[Airspace and trajectory models]
+   C --> D[Trajectory entry detector]
+   D --> E[Entry results]
+   E --> F[Demand calculator]
+   C --> F
+   F --> G[Demand and capacity results]
+   C --> H[2D / 3D interface]
+   E --> H
+   G --> H
+   E --> I[Entry CSV exports]
+   G --> J[Demand CSV exports]
 ```
 
-## Testing
+## Testing and verification
 
-The repository contains **13 automated test modules**, covering input parsing, airspace models, trajectory entry detection, demand calculations, exports and 3D scene computations.
+The project follows the **V-model verification and validation approach**. The automated suite is organized by testing level, with additional tests for the PySide6 graphical interface. Run commands from the project root with the virtual environment activated.
 
-Run all tests from the project root:
+### Testing levels
+
+| Level                   | Directory            | What is verified                                                                                                                                       |
+| ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Unit testing**        | `tests/unit/`        | Parsers, airspace models, trajectory entry detection, demand calculations, exporters and 3D scene calculations in isolation.                           |
+| **Integration testing** | `tests/integration/` | Data compatibility and interactions between parsers, airspace construction, entry detection, demand calculations, visualisation data and CSV exports.  |
+| **System testing**      | `tests/system/`      | End-to-end processing, from controlled input files to calculated results and exports, plus an optional regression test with the provided real dataset. |
+| **Acceptance testing**  | `tests/acceptance/`  | Requirements-based checks for data loading, entry detection, temporal windows, overload thresholds, hotspots and configuration changes.                |
+| **GUI testing**         | `tests/gui/`         | Initial UI state, navigation, widgets, 2D/3D behaviour, camera controls, sector selection, vertical sections, painting and Flight Inspector.           |
+
+GUI tests complement the V-model levels; they do **not** replace end-user visual acceptance testing.
+
+### Running the tests
+
+Run the tests that do not require opt-in GUI or full-dataset execution:
 
 ```bash
-python -m pytest tests -q -o python_files="*_test.py"
+python -m pytest tests/ -v
 ```
 
-**Verified test run:** `150 passed` (12 November 2026, using the included project files).
+Run an individual testing level:
 
-The existing tests are primarily **unit tests**, with some component-level integration coverage. Following the **V-model testing approach**, further end-to-end integration, graphical system and requirements-based acceptance tests can be added to validate the entire desktop workflow. Passing the current tests does **not** imply 100% code coverage or full V-model validation.
+```bash
+python -m pytest tests/unit/ -v
+python -m pytest tests/integration/ -v
+python -m pytest tests/system/ -v
+python -m pytest tests/acceptance/ -v
+```
+
+Run the GUI tests on a machine with PySide6 and an available desktop session:
+
+```bash
+python -m pytest tests/gui/ --run-gui -v
+```
+
+Run the optional full-dataset regression test, which checks the baseline of **25,505 detected entries** for the supplied input dataset with a minimum sector time of **30 s** and reentry time of **60 s**:
+
+```bash
+python -m pytest tests/system/ --run-full-dataset -v
+```
+
+The 25,505-entry baseline is a **regression reference**, not independent proof that the result matches an external ground truth.
+
+Both `--run-gui` and `--run-full-dataset` are project-specific pytest options defined in `tests/conftest.py`. Without them, the relevant opt-in tests may be reported as **SKIPPED** rather than failed.
+
+### Measuring code coverage
+
+Install the project dependencies, including `pytest-cov`, with `python -m pip install -r requirements.txt`. To execute the entire automated suite and measure coverage of everything under `src/`:
+
+```bash
+python -m pytest tests/ \
+  --run-gui \
+  --run-full-dataset \
+  --cov=src \
+  --cov-report=term-missing \
+  --cov-report=html
+```
+
+The terminal report shows coverage by module, while the detailed HTML report is generated in `htmlcov/index.html`. On macOS, open it with:
+
+```bash
+open htmlcov/index.html
+```
+
+To measure **backend coverage separately** from the graphical interface:
+
+```bash
+python -m pytest tests/ \
+  --run-gui \
+  --run-full-dataset \
+  --cov=src.models \
+  --cov=src.parsers \
+  --cov=src.services \
+  --cov-report=term-missing
+```
+
+Code coverage measures **which statements are executed**, not whether all requirements have been validated or whether all executed behaviours are correct. Test success, code coverage and requirements traceability should be reported separately.
+
+### Manual acceptance and cross-platform validation
+
+Automated GUI tests do not fully verify the final on-screen appearance, graphics-driver behaviour or desktop lifecycle. Before claiming full V-model validation, record manual checks for the 2D/3D view, mouse zoom and pan, 360° rotation, vertical sections, overlapping information cards, export actions and clean application shutdown. Repeat the relevant checks on **macOS and Windows** to confirm cross-platform compatibility.
