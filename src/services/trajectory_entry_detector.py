@@ -37,7 +37,7 @@ class _PreparedVolume:
         self.prepared = prep(polygon)
         self.bbox = polygon.bounds
 
-# ====================================================================================
+# ==============================================================================================
 # Class: _PreparedSector
 # Description: Stores the prepared geometry and volumes associated with one sector.
 #
@@ -47,7 +47,7 @@ class _PreparedVolume:
 #   bottom  : Lower flight-level boundary.
 #   top     : Upper flight-level boundary.
 #   bbox    : Horizontal bounding box used to filter spatial candidates.
-# ====================================================================================
+# ==============================================================================================
 class _PreparedSector:
     def __init__(self, sector: OperationalSector):
         self.name = sector.name
@@ -266,7 +266,7 @@ class _ActiveSectorSchedule:
             return start, end
         return None
 
-# =============================================================================
+# ==============================================================================================
 # Function: _merge_intervals
 # Description: Merges overlapping or contiguous time or parameter intervals.
 #
@@ -276,7 +276,7 @@ class _ActiveSectorSchedule:
 #
 # Outputs:
 #   return : list[Interval]
-# =============================================================================
+# ==============================================================================================
 def _merge_intervals(
     intervals: list[Interval],
     tolerance: float = 1e-9,
@@ -297,7 +297,7 @@ def _merge_intervals(
 
     return merged
 
-# ==========================================================================
+# ==============================================================================================
 # Function: _line_parts
 # Description: Splits or extracts the relevant parts of a trajectory line.
 #
@@ -306,7 +306,7 @@ def _merge_intervals(
 #
 # Outputs:
 #   return : list[LineString]
-# ==========================================================================
+# ==============================================================================================
 def _line_parts(geometry) -> list[LineString]:
     if geometry.is_empty:
         return []
@@ -325,7 +325,7 @@ def _line_parts(geometry) -> list[LineString]:
 
     return []
 
-# ======================================================================
+# ==============================================================================================
 # Function: _bboxes_overlap
 # Description: Checks whether two axis-aligned bounding boxes overlap.
 #
@@ -335,7 +335,7 @@ def _line_parts(geometry) -> list[LineString]:
 #
 # Outputs:
 #   return : bool
-# ======================================================================
+# ==============================================================================================
 def _bboxes_overlap(
     first: tuple[float, float, float, float],
     second: tuple[float, float, float, float],
@@ -347,7 +347,7 @@ def _bboxes_overlap(
         or first[1] > second[3]
     )
 
-# ==========================================================================================
+# ==============================================================================================
 # Function: _horizontal_intervals
 # Description: Calculates the segment parameter intervals inside the horizontal footprint.
 #
@@ -363,7 +363,7 @@ def _bboxes_overlap(
 #
 # Outputs:
 #   return : list[Interval]
-# ==========================================================================================
+# ==============================================================================================
 def _horizontal_intervals(
     line: LineString,
     line_bbox: tuple[float, float, float, float],
@@ -407,7 +407,7 @@ def _horizontal_intervals(
 
     return _merge_intervals(intervals)
 
-# =========================================================================================
+# ==============================================================================================
 # Function: _vertical_intervals
 # Description: Calculates the segment parameter intervals satisfying the vertical limits.
 #
@@ -419,7 +419,7 @@ def _horizontal_intervals(
 #
 # Outputs:
 #   return : list[Interval]
-# =========================================================================================
+# ==============================================================================================
 def _vertical_intervals(
     start_fl: float,
     end_fl: float,
@@ -472,7 +472,7 @@ def _combine_intervals(
 
     return _merge_intervals(intervals)
 
-# ========================================================================================
+# ==============================================================================================
 # Function: _segment_sector_intervals
 # Description: Calculates the portions of a trajectory segment that lie inside a sector.
 #
@@ -489,7 +489,7 @@ def _combine_intervals(
 #
 # Outputs:
 #   return : list[Interval]
-# ========================================================================================
+# ==============================================================================================
 def _segment_sector_intervals(
     segment: TrajectorySegment,
     sector: _PreparedSector,
@@ -544,7 +544,7 @@ def _segment_sector_intervals(
 
     return _merge_intervals(intervals)
 
-# =============================================================================
+# ==============================================================================================
 # Function: _segment_time
 # Description: Converts a segment parameter into its corresponding timestamp.
 #
@@ -554,7 +554,7 @@ def _segment_sector_intervals(
 #
 # Outputs:
 #   return : datetime
-# =============================================================================
+# ==============================================================================================
 def _segment_time(segment: TrajectorySegment, u: float) -> datetime:
     start = datetime.combine(segment.date_begin, segment.time_begin)
     end = datetime.combine(segment.date_end, segment.time_end)
@@ -664,7 +664,7 @@ def _merge_entries(
     merged.append(current)
     return merged
 
-# ============================================================================================
+# ==============================================================================================
 # Function: _close_pending_entry
 # Description: Closes a pending sector visit and appends the completed entry to the results.
 #
@@ -676,7 +676,7 @@ def _merge_entries(
 #
 # Outputs:
 #   return : not specified
-# ============================================================================================
+# ==============================================================================================
 def _close_pending_entry(
     entries: list[Entry],
     pending: dict,
@@ -698,7 +698,7 @@ def _close_pending_entry(
         )
     )
 
-# ============================================================================================
+# ==============================================================================================
 # Function: detect_entries
 # Description: Detects aircraft entries into active sectors along the supplied trajectories.
 #
@@ -712,7 +712,7 @@ def _close_pending_entry(
 #
 # Outputs:
 #   return : list[Entry]
-# ============================================================================================
+# ==============================================================================================
 def detect_entries(
     trajectories,
     airspace: Airspace,

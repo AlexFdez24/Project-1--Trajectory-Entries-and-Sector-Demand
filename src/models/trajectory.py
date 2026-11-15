@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import date, time
 
-# ========================================================================================
+# ==============================================================================================
 # Class: TrajectorySegment
 # Description: Represents a discrete 4D navigational leg within a flight path, including 
 #              time, spatial coordinates, and altitude.
@@ -27,7 +27,7 @@ from datetime import date, time
 #   sequence              : Sequential index of the segment in the full trajectory [int].
 #   segment_length        : Spatial length of the segment [float].
 #   segment_parity_colour : Color code or parity indicator [int].
-# ========================================================================================
+# ==============================================================================================
 @dataclass
 class TrajectorySegment:
     segment_identifier: str

@@ -19,7 +19,7 @@ from src.models.sectors import (
 
 COLLAPSED_SECTOR_TYPES = {"CS", "CRSA", "CLUS", "CRAS"}
 
-# ================================================================================
+# ==============================================================================================
 # Function: build_airspace
 # Description: Join the parsed ARE, SLS, SPC, CFG and COS data into one Airspace
 #
@@ -33,7 +33,7 @@ COLLAPSED_SECTOR_TYPES = {"CS", "CRSA", "CLUS", "CRAS"}
 #
 # Outputs:
 #   return : Airspace
-# ================================================================================
+# ==============================================================================================
 def build_airspace(
     airblocks: Sequence[Airblock],
     sector_list: Sequence[SectorListRecord],
@@ -136,7 +136,7 @@ def build_airspace(
         unresolved_names=sorted(unresolved),
     )
 
-# =========================================================================
+# ==============================================================================================
 # Function: load_airspace
 # Description: Parse the input files and build the linked Airspace model.
 #
@@ -150,7 +150,7 @@ def build_airspace(
 #
 # Outputs:
 #   return : Airspace
-# =========================================================================
+# ==============================================================================================
 def load_airspace(
     are_path: str | Path,
     sls_path: str | Path,

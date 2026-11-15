@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-# ===============================================================================================
+# ==============================================================================================
 # Module: section_view
 # Description: Vertical section (cross-section) of the 3D view. Along a line A->B drawn on the
 #              ground it shows, as in an engineering cross-section drawing:
@@ -41,10 +41,26 @@ from PySide6.QtWidgets import (
 # ===============================================================================================
 
 
-
+# ==============================================================================================
+# Class: SectionSector
+# Description: One rectangle of a sector cut: from d0 to d1 (NM) and from bottom to top (FL).
+#
+# Attributes:
+#   name                    : Data used by the class.
+#   d0                      : Data used by the class.
+#   d1                      : Data used by the class.
+#   bottom                  : Data used by the class.
+#   top                     : Data used by the class.
+#   fill                    : Data used by the class.
+#   fill_alpha              : Data used by the class.
+#   edge                    : Data used by the class.
+#   text                    : Data used by the class.
+#   primary                 : Data used by the class.
+#   selected                : Data used by the class.
+#   level_text              : Data used by the class.
+# ==============================================================================================
 @dataclass
 class SectionSector:
-    """One rectangle of a sector cut: from d0 to d1 (NM) and from bottom to top (FL)."""
     name: str
     d0: float
     d1: float
@@ -58,7 +74,28 @@ class SectionSector:
     selected: bool
     level_text: str = ""
 
-
+# ==============================================================================================
+# Class: SectionData
+# Description: Defines the section data and groups its related data and behaviour.
+#
+# Attributes:
+#   length                  : Data used by the class.
+#   corridor                : Data used by the class.
+#   flight_level            : Data used by the class.
+#   level_color             : Data used by the class.
+#   sectors                 : Data used by the class.
+#   aircraft                : Data used by the class.
+#   aircraft_highlighted    : Data used by the class.
+#   aircraft_color          : Data used by the class.
+#   highlight_color         : Data used by the class.
+#   trails                  : Data used by the class.
+#   trail_color             : Data used by the class.
+#   paths                   : Data used by the class.
+#   path_color              : Data used by the class.
+#   inside_paths            : Data used by the class.
+#   markers                 : Data used by the class.
+#   time_text               : Data used by the class.
+# ==============================================================================================
 @dataclass
 class SectionData:
     length: float = 0.0
@@ -78,15 +115,15 @@ class SectionData:
     markers: list[tuple[float, float, str]] = field(default_factory=list)  # (d, FL, colour)
     time_text: str = ""
 
-
-# ===============================================================================================
+# ==============================================================================================
 # Class: ElidedLabel
 # Description: Label whose text never makes its layout (and so the main window) wider: when it
 #              does not fit it is cut with "…" and the full text is shown as a tooltip.
 #              Plain QLabels ask for their whole text width, which on small screens pushed the
 #              window wider than the screen every time the status text grew.
-# ===============================================================================================
+# ==============================================================================================
 class ElidedLabel(QLabel):
+
     def __init__(self, text: str = "", parent=None) -> None:
         super().__init__(text, parent)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -109,9 +146,18 @@ class ElidedLabel(QLabel):
         painter.drawText(rect, int(self.alignment()), text)
         painter.end()
 
-
+# ==============================================================================================
+# Function: _nice_step
+# Description: 1, 2 or 5 times a power of ten, giving about target_ticks ticks over span.
+#
+# Inputs:
+#   span                  : Input value [float].
+#   target_ticks          : Input value [int].
+#
+# Outputs:
+#   return                : float.
+# ==============================================================================================
 def _nice_step(span: float, target_ticks: int) -> float:
-    """1, 2 or 5 times a power of ten, giving about target_ticks ticks over span."""
     if span <= 0:
         return 1.0
     raw = span / max(1, target_ticks)
@@ -120,7 +166,6 @@ def _nice_step(span: float, target_ticks: int) -> float:
         if factor * power >= raw:
             return factor * power
     return 10 * power
-
 
 # ===============================================================================================
 # Class: _ProfileCanvas
@@ -148,9 +193,6 @@ class _ProfileCanvas(QWidget):
         self.data = data
         self.update()
 
-    # ------------------------------------------------------------------
-    # Coordinates
-    # ------------------------------------------------------------------
     def level_range(self) -> tuple[float, float]:
         tops = [sector.top for sector in self.data.sectors]
         if len(self.data.aircraft):
@@ -184,9 +226,6 @@ class _ProfileCanvas(QWidget):
     def drawing_order(self) -> list[SectionSector]:
         return sorted(self.data.sectors, key=lambda s: (s.primary, s.selected))
 
-    # ------------------------------------------------------------------
-    # Painting
-    # ------------------------------------------------------------------
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -214,7 +253,7 @@ class _ProfileCanvas(QWidget):
         level = ceil(low / level_step) * level_step
         while level <= high + 1e-6:
             if level <= low + 1e-6:
-                level += level_step  # the bottom line is the axis itself
+                level += level_step
                 continue
             _, y = self.to_screen(0, level)
             painter.setPen(QPen(QColor(GRID_COLOR), 1))
@@ -228,7 +267,7 @@ class _ProfileCanvas(QWidget):
             )
             level += level_step
         distance_step = _nice_step(self.data.length, max(2, int(rect.width() / 90)))
-        distance = distance_step  # 0 is marked by "A"
+        distance = distance_step
         while distance <= self.data.length - 0.4 * distance_step:
             x, _ = self.to_screen(distance, 0)
             painter.setPen(QPen(QColor(GRID_COLOR), 1))
@@ -249,7 +288,6 @@ class _ProfileCanvas(QWidget):
 
     def paint_sectors(self, painter: QPainter) -> None:
         metrics = QFontMetricsF(self.bold_font)
-        # Name of each sector once, in its largest rectangle.
         largest: dict[str, SectionSector] = {}
         for sector in self.data.sectors:
             if not sector.primary:
@@ -338,9 +376,6 @@ class _ProfileCanvas(QWidget):
             painter.setPen(QColor("white"))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
-    # ------------------------------------------------------------------
-    # Mouse
-    # ------------------------------------------------------------------
     def sectors_at(self, position: QPointF) -> list[SectionSector]:
         return [
             sector for sector in reversed(self.drawing_order())
@@ -384,11 +419,11 @@ class _ProfileCanvas(QWidget):
         QToolTip.hideText()
         super().leaveEvent(event)
 
-
-
-
+# ==============================================================================================
+# Class: _SectionArrowStyle
+# Description: Draw compact spin-box arrows consistently on Windows and macOS.
+# ==============================================================================================
 class _SectionArrowStyle(QProxyStyle):
-    """Draw compact spin-box arrows consistently on Windows and macOS."""
 
     def drawPrimitive(self, element, option, painter, widget=None):
         up_elements = {
@@ -425,24 +460,24 @@ class _SectionArrowStyle(QProxyStyle):
         painter.drawPolygon(points)
         painter.restore()
 
-
+# ==============================================================================================
+# Class: _NoCaretLineEditStyle
+# Description: Hide the insertion caret without making the numeric editor read-only.
+# ==============================================================================================
 class _NoCaretLineEditStyle(QProxyStyle):
-    """Hide the insertion caret without making the numeric editor read-only."""
 
     def pixelMetric(self, metric, option=None, widget=None):
         if metric == QStyle.PixelMetric.PM_TextCursorWidth:
             return 0
         return super().pixelMetric(metric, option, widget)
 
-
+# ==============================================================================================
+# Class: _NoCaretLineEdit
+# Description: Editable line edit that suppresses the caret without painting over text.
+# ==============================================================================================
 class _NoCaretLineEdit(QLineEdit):
-    """Editable line edit that suppresses the caret without painting over text."""
-
+    
     def paintEvent(self, event) -> None:
-        # QLineEdit draws the insertion caret as part of its own paint routine.
-        # Temporarily make it read-only for that paint operation only: the text
-        # remains fully editable before and after painting, and no part of the
-        # displayed value is covered or erased.
         was_read_only = self.isReadOnly()
         if not was_read_only:
             self.setReadOnly(True)
@@ -452,14 +487,14 @@ class _NoCaretLineEdit(QLineEdit):
             if not was_read_only:
                 self.setReadOnly(False)
 
-
+# ==============================================================================================
+# Class: SectionSpinBox
+# Description: Section numeric control with hidden caret and clean stepping.
+# ==============================================================================================
 class SectionSpinBox(QSpinBox):
-    """Section numeric control with hidden caret and clean stepping."""
-
+    
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Use a custom editable editor so the caret stays hidden even when
-        # the spin buttons change the value and Windows repaints the field.
         self.setLineEdit(_NoCaretLineEdit(self))
         base_style = QStyleFactory.create("Fusion")
         if base_style is not None:
@@ -478,8 +513,6 @@ class SectionSpinBox(QSpinBox):
         )
         editor = self.lineEdit()
         if editor is not None:
-            # Apply this after the stylesheet so Windows cannot restore its
-            # native text-caret width when the field receives focus.
             editor.setStyle(_NoCaretLineEditStyle(editor.style()))
         self.valueChanged.connect(self._clear_selection_later)
 
@@ -496,12 +529,11 @@ class SectionSpinBox(QSpinBox):
         if editor is not None and editor.hasSelectedText():
             editor.deselect()
 
-
-# ===============================================================================================
+# ==============================================================================================
 # Class: SectionProfileView
 # Description: Panel shown under the 3D scene: title, corridor width, close button and the
 #              profile drawing.
-# ===============================================================================================
+# ==============================================================================================
 class SectionProfileView(QFrame):
     sector_clicked = Signal(str)
     close_requested = Signal()
@@ -559,7 +591,6 @@ class SectionProfileView(QFrame):
         return float(self.corridor_input.value())
 
     def set_button_checked(self, button: QPushButton, checked: bool) -> None:
-        """Change a toggle button without emitting its signal."""
         button.blockSignals(True)
         button.setChecked(checked)
         button.blockSignals(False)
@@ -573,12 +604,11 @@ class SectionProfileView(QFrame):
         self.summary.setText("  ·  ".join(parts))
         self.canvas.set_data(data)
 
-
-# ===============================================================================================
+# ==============================================================================================
 # Class: SectionWindow
 # Description: Separate top-level window holding the section panel ("Window" button). Closing it
 #              emits closed so the panel goes back under the 3D scene.
-# ===============================================================================================
+# ==============================================================================================
 class SectionWindow(QWidget):
     closed = Signal()
 
@@ -594,13 +624,15 @@ class SectionWindow(QWidget):
         self.closed.emit()
         super().closeEvent(event)
 
-
-# ===============================================================================================
-# Class: GripSplitter
-# Description: Vertical splitter between the 3D scene and the section, with a visible handle
-#              (grip dots) so it is obvious it can be dragged.
-# ===============================================================================================
+# ==============================================================================================
+# Class: _GripHandle
+# Description: Defines the grip handle and groups its related data and behaviour.
+#
+# Attributes:
+#   hovered                 : Data used by the class.
+# ==============================================================================================
 class _GripHandle(QSplitterHandle):
+
     def __init__(self, orientation, parent) -> None:
         super().__init__(orientation, parent)
         self.setCursor(Qt.CursorShape.SplitVCursor)
@@ -631,8 +663,12 @@ class _GripHandle(QSplitterHandle):
             painter.drawEllipse(QPointF(center_x + offset, center_y), 1.6, 1.6)
         painter.end()
 
-
+# ==============================================================================================
+# Class: GripSplitter
+# Description: Defines the grip splitter and groups its related data and behaviour.
+# ==============================================================================================
 class GripSplitter(QSplitter):
+    
     def __init__(self, parent=None) -> None:
         super().__init__(Qt.Orientation.Vertical, parent)
         self.setHandleWidth(12)

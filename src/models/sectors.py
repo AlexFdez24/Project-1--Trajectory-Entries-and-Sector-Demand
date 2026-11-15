@@ -7,7 +7,7 @@ from shapely.ops import unary_union
 
 from src.models.inputData import AirspacePoint
 
-# ===============================================================================================
+# ==============================================================================================
 # Class: Volume
 # Description: Defines a 3D volume formed by a 2D airblock and vertical flight level boundaries.
 #
@@ -23,7 +23,7 @@ from src.models.inputData import AirspacePoint
 # Methods:
 #   contains_level  : Checks if a given flight level falls within the vertical bounds [bool].
 #   overlaps_levels : Checks if a flight level interval overlaps with the volume limits [bool].
-# ===============================================================================================
+# ==============================================================================================
 @dataclass
 class Volume:
     airblock_name: str
@@ -51,7 +51,7 @@ class Volume:
             self._polygon = poly
         return self._polygon
 
-# ===================================================================
+# ==============================================================================================
 # Class: ElementarySector
 # Description: Basic sector unit composed of one or more 3D volumes.
 #
@@ -62,7 +62,7 @@ class Volume:
 # Properties:
 #   bottom_level : Minimum flight level across all volumes [float].
 #   top_level    : Maximum flight level across all volumes [float].
-# ===================================================================
+# ==============================================================================================
 @dataclass
 class ElementarySector:
     name: str
@@ -76,7 +76,7 @@ class ElementarySector:
     def top_level(self) -> float:
         return max(v.top_level for v in self.volumes)
 
-# ========================================================================================
+# ==============================================================================================
 # Class: CollapsedSector
 # Description: Defines a composite sector formed by grouping multiple elementary sectors.
 #
@@ -85,7 +85,7 @@ class ElementarySector:
 #   airspace_type : Type of the collapsed airspace [str].
 #   member_names  : Identifiers of constituent elementary sectors [list[str]].
 #   description   : Additional description [str].
-# ========================================================================================
+# ==============================================================================================
 @dataclass
 class CollapsedSector:
     name: str
@@ -121,7 +121,7 @@ class OperationalSector:
             self._footprint = unary_union([volume.polygon for volume in self.volumes])
         return self._footprint
 
-# =======================================================================================
+# ==============================================================================================
 # Class: Configuration
 # Description: Maps an active group of sectors assigned to an Area Control Center (ACC).
 #
@@ -129,7 +129,7 @@ class OperationalSector:
 #   acc_name     : Name of the Area Control Center [str].
 #   name         : Name of the configuration scheme [str].
 #   sector_names : List of active sector names under this configuration [list[str]].
-# =======================================================================================
+# ==============================================================================================
 @dataclass
 class Configuration:
     acc_name: str

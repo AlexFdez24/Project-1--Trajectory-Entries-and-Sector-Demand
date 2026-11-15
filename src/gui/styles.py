@@ -6,7 +6,6 @@ renderers still perform their drawing and layout locally.
 
 from dataclasses import dataclass
 
-
 # Section-profile drawing palette
 SECTION_COLOR = "#ea580c"
 AXIS_COLOR = "#64748b"
@@ -26,6 +25,16 @@ EMPTY_FL_LABEL_QSS = (
             "}"
 )
 
+# ==============================================================================================
+# Function: utilization_bar_qss
+# Description: Performs the utilization bar qss operation.
+#
+# Inputs:
+#   color                 : Input value [str].
+#
+# Outputs:
+#   return                : str.
+# ==============================================================================================
 def utilization_bar_qss(color: str) -> str:
     return (
         "QProgressBar { background: #e9edf2; border: none; border-radius: 4px; }"
@@ -522,6 +531,18 @@ SECTION_FOOTER_HINT_QSS = (
 )
 
 # 3D sector rendering palette
+# ==============================================================================================
+# Class: _Style
+# Description: Defines the style and groups its related data and behaviour.
+#
+# Attributes:
+#   fill                    : Data used by the class.
+#   fill_alpha              : Data used by the class.
+#   edge                    : Data used by the class.
+#   edge_alpha              : Data used by the class.
+#   edge_width              : Data used by the class.
+#   text                    : Data used by the class.
+# ==============================================================================================
 @dataclass(frozen=True)
 class _Style:
     fill: str
@@ -531,8 +552,6 @@ class _Style:
     edge_width: float
     text: str
 
-
-# Same palette as the 2D map: blue = active, orange = 80-100 % capacity, red = overloaded.
 STATUS_STYLES = {
     None: _Style("#8db7d6", 0.22, "#365b78", 0.80, 1.1, "#17324a"),
     "warning": _Style("#f59e0b", 0.26, "#b45309", 0.85, 1.2, "#9a4a00"),
@@ -544,7 +563,7 @@ SELECTED_STYLES = {
     "overloaded": _Style("#dc2626", 0.38, "#b91c1c", 1.0, 2.6, "#991b1b"),
 }
 CONTEXT_STYLE = _Style("#94a3b8", 0.06, "#64748b", 0.32, 1.0, "#475569")
-# While a sector is selected the other coloured sectors fade, keeping their status colour.
+
 UNSELECTED_FADE = 0.55
 
 LEVEL_PLANE_COLOR = "#0284c7"
@@ -559,6 +578,18 @@ EXIT_COLOR = "#dc2626"
 
 BACKGROUND_COLOR = "#e9eef3"
 GROUND_COLOR = "#dfe5da"
+
+# ==============================================================================================
+# Function: hotspot_marker_qss
+# Description: Performs the hotspot marker qss operation.
+#
+# Inputs:
+#   colour                : Input value [str].
+#   shape                 : Input value [str].
+#
+# Outputs:
+#   return                : str.
+# ==============================================================================================
 def hotspot_marker_qss(colour: str, shape: str) -> str:
     return (
         f"background-color: {colour}; border: 1px solid #ffffff; "
@@ -810,4 +841,3 @@ SECTION_TITLE_QSS = (
 SECTION_WINDOW_QSS = (
     "background: white;"
 )
-

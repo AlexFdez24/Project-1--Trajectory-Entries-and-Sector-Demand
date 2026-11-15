@@ -10,7 +10,7 @@ from src.models.sectors import Airspace, OperationalSector
 from src.models.trajectory import Trajectory, TrajectorySegment
 from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 
-# ===========================================================================
+# ==============================================================================================
 # Class: TrackPoint
 # Description: Represents a sampled point along a flight trajectory.
 #
@@ -19,7 +19,7 @@ from src.services.demand_calculator import EntryWindowIndex, scaled_capacity
 #   latitude     : Latitude coordinate of the aircraft position [float].
 #   longitude    : Longitude coordinate of the aircraft position [float].
 #   flight_level : Flight level of the aircraft position [float].
-# ===========================================================================
+# ==============================================================================================
 @dataclass(frozen=True)
 class TrackPoint:
     moment: datetime
@@ -27,7 +27,7 @@ class TrackPoint:
     longitude: float
     flight_level: float
 
-# ========================================================================================
+# ==============================================================================================
 # Class: ExitAssessment
 # Description: Stores the evidence-based explanation assigned to a detected sector exit.
 #
@@ -35,7 +35,7 @@ class TrackPoint:
 #   kind        : Machine-readable category assigned to the exit assessment [str].
 #   label       : Short human-readable title for the exit assessment [str].
 #   description : Detailed explanation supporting the exit assessment [str].
-# ========================================================================================
+# ==============================================================================================
 @dataclass(frozen=True)
 class ExitAssessment:
     kind: str
@@ -142,7 +142,7 @@ def classify_exit_reason(
         "The marker must not be interpreted as a confirmed physical exit.",
     )
 
-# ==================================================================================
+# ==============================================================================================
 # Class: Hotspot
 # Description: Represents a sector and time window identified as a demand hotspot.
 #
@@ -152,7 +152,7 @@ def classify_exit_reason(
 #   end      : End of the time window [datetime].
 #   entries  : Number of aircraft entries during the time window [int].
 #   capacity : Available or configured sector capacity [float].
-# ==================================================================================
+# ==============================================================================================
 @dataclass(frozen=True)
 class Hotspot:
     sector: str
@@ -169,7 +169,7 @@ class Hotspot:
     def excess(self) -> float:
         return self.entries - self.capacity
 
-# =============================================================================
+# ==============================================================================================
 # Class: ConfigurationChange
 # Description: Represents an operational sector-configuration change.
 #
@@ -180,7 +180,7 @@ class Hotspot:
 #   after   : Configuration active after the change [str | None].
 #   added   : Sectors added by the configuration change [tuple[str, ...]].
 #   removed : Sectors removed by the configuration change [tuple[str, ...]].
-# =============================================================================
+# ==============================================================================================
 @dataclass(frozen=True)
 class ConfigurationChange:
     minute: int
@@ -250,7 +250,7 @@ def flight_inspector_display_sector(
         elementary_sector_names=list(sector.elementary_sector_names),
     )
 
-# ===========================================================================
+# ==============================================================================================
 # Function: segment_endpoints
 # Description: Returns the start and end positions of a trajectory segment.
 #
@@ -259,7 +259,7 @@ def flight_inspector_display_sector(
 #
 # Outputs:
 #   return : tuple[TrackPoint, TrackPoint]
-# ===========================================================================
+# ==============================================================================================
 def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoint]:
     return (
         TrackPoint(datetime.combine(segment.date_begin, segment.time_begin),
@@ -268,7 +268,7 @@ def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoin
                    segment.lat_end, segment.lon_end, segment.fl_end),
     )
 
-# ======================================================================================
+# ==============================================================================================
 # Function: position_at
 # Description: Interpolate within an existing SO6 leg; never extrapolate across gaps.
 #
@@ -278,7 +278,7 @@ def segment_endpoints(segment: TrajectorySegment) -> tuple[TrackPoint, TrackPoin
 #
 # Outputs:
 #   return : TrackPoint | None
-# ======================================================================================
+# ==============================================================================================
 def position_at(trajectory: Trajectory, moment: datetime) -> TrackPoint | None:
     for segment in trajectory.segments:
         beginning, end = segment_endpoints(segment)
@@ -293,7 +293,7 @@ def position_at(trajectory: Trajectory, moment: datetime) -> TrackPoint | None:
             )
     return None
 
-# ===============================================================================
+# ==============================================================================================
 # Function: relevant_segments
 # Description: Use a local SO6 route excerpt, not an entire continental flight.
 #
@@ -304,7 +304,7 @@ def position_at(trajectory: Trajectory, moment: datetime) -> TrackPoint | None:
 #
 # Outputs:
 #   return : list[TrajectorySegment]
-# ===============================================================================
+# ==============================================================================================
 def relevant_segments(
     trajectory: Trajectory, entry: Entry, padding_minutes: int = 15
 ) -> list[TrajectorySegment]:

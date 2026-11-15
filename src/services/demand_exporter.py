@@ -26,7 +26,7 @@ _OVERVIEW_HEADERS = [
     "Capacity", "UsagePercent", "Overloaded",
 ]
 
-# ==============================================================
+# ==============================================================================================
 # Function: _format_capacity
 # Description: Formats a sector capacity value for CSV output.
 #
@@ -35,13 +35,13 @@ _OVERVIEW_HEADERS = [
 #
 # Outputs:
 #   return : str
-# ==============================================================
+# ==============================================================================================
 def _format_capacity(capacity: float | None) -> str:
     if capacity is None:
         return ""
     return f"{capacity:.2f}".rstrip("0").rstrip(".")
 
-# =======================================================
+# ==============================================================================================
 # Function: export_demand_csv
 # Description: Write *demands* to a CSV file at *path*.
 #
@@ -55,7 +55,7 @@ def _format_capacity(capacity: float | None) -> str:
 #
 # Outputs:
 #   return : Path
-# =======================================================
+# ==============================================================================================
 def export_demand_csv(
     demands: Iterable[Demand],
     path: str | Path,
@@ -96,7 +96,7 @@ def export_demand_csv(
 
     return path
 
-# ======================================================================================
+# ==============================================================================================
 # Class: OverviewDemandRow
 # Description: Stores one row of demand information displayed or exported by Overview.
 #
@@ -106,8 +106,7 @@ def export_demand_csv(
 #   end      : End of the time window [datetime].
 #   entries  : Number of aircraft entries during the time window [int].
 #   capacity : Available or configured sector capacity [float | None].
-#
-# ======================================================================================
+# ==============================================================================================
 @dataclass(frozen=True)
 class OverviewDemandRow:
     sector: str
@@ -128,7 +127,7 @@ class OverviewDemandRow:
             return None
         return self.utilization_percent > 100.0
 
-# ====================================================================
+# ==============================================================================================
 # Function: daily_sample_times
 # Description: All window *starts* within the selected calendar day.
 #
@@ -138,7 +137,7 @@ class OverviewDemandRow:
 #
 # Outputs:
 #   return : list[datetime]
-# ====================================================================
+# ==============================================================================================
 def daily_sample_times(day: date, step_minutes: int) -> list[datetime]:
     if step_minutes <= 0:
         raise ValueError("Step must be greater than zero")
@@ -220,7 +219,7 @@ def collect_overview_demand_rows(
             ))
     return result
 
-# =================================================================================
+# ==============================================================================================
 # Function: export_overview_demand_csv
 # Description: Export a snapshot or daily Overview demand in the same CSV writer.
 #
@@ -231,7 +230,7 @@ def collect_overview_demand_rows(
 #
 # Outputs:
 #   return : Path
-# =================================================================================
+# ==============================================================================================
 def export_overview_demand_csv(
     rows: Iterable[OverviewDemandRow], path: str | Path,
     *, delimiter: str = ";",

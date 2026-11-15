@@ -14,7 +14,7 @@ ActiveIntervals = Mapping[str, list[tuple[datetime, datetime]]]
 
 CAPACITY_REFERENCE_MINUTES = 60
 
-# ============================================================================================
+# ==============================================================================================
 # Class: EntryWindowIndex
 # Description: Indexes detected entries to answer GUI time-window queries efficiently.
 #
@@ -22,7 +22,7 @@ CAPACITY_REFERENCE_MINUTES = 60
 #   _all_times : Sorted timestamps of all indexed entries [list[datetime]].
 #   _entries   : Entries grouped by sector name [dict[str, list[Entry]]].
 #   _times     : Sorted entry timestamps grouped by sector name [dict[str, list[datetime]]].
-# ============================================================================================
+# ==============================================================================================
 class EntryWindowIndex:
     def __init__(self, entries: Iterable[Entry]) -> None:
         groups: dict[str, list[Entry]] = defaultdict(list)
@@ -116,7 +116,7 @@ def scaled_capacity(
 
     return hourly_capacity * window_minutes / CAPACITY_REFERENCE_MINUTES
 
-# ==================================================================================
+# ==============================================================================================
 # Function: sectors_without_capacity
 # Description: Sectors that have entries but no valid capacity (they are omitted).
 #
@@ -126,7 +126,7 @@ def scaled_capacity(
 #
 # Outputs:
 #   return : list[str]
-# ==================================================================================
+# ==============================================================================================
 def sectors_without_capacity(
     entries: Iterable[Entry],
     capacity_by_sector: Mapping[str, float],
@@ -159,7 +159,7 @@ def _window_index_range(
     k_max = -((origin - active_end) // step) - 1
     return k_min, k_max
 
-# ===============================================================
+# ==============================================================================================
 # Function: calculate_demand
 # Description: Demand of every sector for every sliding window.
 #
@@ -174,7 +174,7 @@ def _window_index_range(
 #
 # Outputs:
 #   return : list[Demand]
-# ===============================================================
+# ==============================================================================================
 def calculate_demand(
     entries: Iterable[Entry],
     capacity_by_sector: Mapping[str, float],
@@ -265,7 +265,7 @@ def calculate_demand(
 
     return results
 
-# ====================================================================
+# ==============================================================================================
 # Function: find_overloads
 # Description: Windows where demand > capacity, worst excess first.
 #
@@ -274,7 +274,7 @@ def calculate_demand(
 #
 # Outputs:
 #   return : list[Demand]
-# ====================================================================
+# ==============================================================================================
 def find_overloads(demands: Iterable[Demand]) -> list[Demand]:
     overloads = [d for d in demands if d.overloaded]
     overloads.sort(

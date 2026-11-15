@@ -99,10 +99,12 @@ DEFAULT_FILES = {
     "ACCS": "accs.txt",
 }
 
-
+# ==============================================================================================
+# Class: TriangleArrowStyle
+# Description: Paint compact, visible triangular indicators for spin boxes.
+# ==============================================================================================
 class TriangleArrowStyle(QProxyStyle):
-    """Paint compact, visible triangular indicators for spin boxes."""
-
+    
     def drawPrimitive(self, element, option, painter, widget=None):
         up_elements = {
             QStyle.PrimitiveElement.PE_IndicatorSpinUp,
@@ -117,7 +119,6 @@ class TriangleArrowStyle(QProxyStyle):
 
         rect = option.rect
         cx, cy = rect.center().x(), rect.center().y()
-        # Match the smaller indicator size used by Fusion combo boxes.
         half_w, half_h = 3, 2
         if element in up_elements:
             points = QPolygonF([
@@ -139,24 +140,25 @@ class TriangleArrowStyle(QProxyStyle):
         painter.drawPolygon(points)
         painter.restore()
 
-
+# ==============================================================================================
+# Class: NoCaretLineEditStyle
+# Description: Hide the text insertion caret while keeping QLineEdit fully editable.
+# ==============================================================================================
 class NoCaretLineEditStyle(QProxyStyle):
-    """Hide the text insertion caret while keeping QLineEdit fully editable."""
 
     def pixelMetric(self, metric, option=None, widget=None):
         if metric == QStyle.PixelMetric.PM_TextCursorWidth:
             return 0
         return super().pixelMetric(metric, option, widget)
 
-
+# ==============================================================================================
+# Class: NoCaretLineEdit
+# Description: Editable line edit that suppresses the caret without painting over text.
+# ==============================================================================================
 class NoCaretLineEdit(QLineEdit):
-    """Editable line edit that suppresses the caret without painting over text."""
-
+    
     def paintEvent(self, event) -> None:
-        # QLineEdit draws the insertion caret as part of its own paint routine.
-        # Temporarily make it read-only for that paint operation only: the text
-        # remains fully editable before and after painting, and no part of the
-        # displayed value is covered or erased.
+        
         was_read_only = self.isReadOnly()
         if not was_read_only:
             self.setReadOnly(True)
@@ -166,19 +168,17 @@ class NoCaretLineEdit(QLineEdit):
             if not was_read_only:
                 self.setReadOnly(False)
 
-
+# ==============================================================================================
+# Class: CleanSpinBox
+# Description: Editable numeric selector without a visible caret or blue arrow selection.
+# ==============================================================================================
 class CleanSpinBox(QSpinBox):
-    """Editable numeric selector without a visible caret or blue arrow selection."""
-
+    
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # Replace the internal editor with an editable line edit that also
-        # masks the caret during painting (Qt stylesheets can ignore the
-        # PM_TextCursorWidth style metric on Windows).
         self.setLineEdit(NoCaretLineEdit(self))
         editor = self.lineEdit()
         if editor is not None:
-            # Cosmetic only: the editor remains writable, including when focused.
             palette = editor.palette()
             palette.setColor(QPalette.ColorRole.Highlight, QColor("#ffffff"))
             palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
@@ -188,7 +188,6 @@ class CleanSpinBox(QSpinBox):
     def stepBy(self, steps: int) -> None:
         super().stepBy(steps)
         self._clear_arrow_focus()
-        # macOS/Qt may reselect the value once the arrow click ends.
         QTimer.singleShot(0, self._clear_arrow_focus)
 
     def _clear_arrow_focus(self) -> None:
@@ -196,16 +195,15 @@ class CleanSpinBox(QSpinBox):
         if editor is not None:
             editor.deselect()
 
-
-
+# ==============================================================================================
+# Class: EntryDetailsSelectionDelegate
+# Description: Show selected entry rows in bold black without a selection highlight.
+# ==============================================================================================
 class EntryDetailsSelectionDelegate(QStyledItemDelegate):
-    """Show selected entry rows in bold black without a selection highlight."""
-
+    
     def paint(self, painter, option, index) -> None:
         option = option.__class__(option)
         if option.state & QStyle.StateFlag.State_Selected:
-            # Keep the whole row selected, but remove the focus rectangle from
-            # the individual cell that received the click.
             option.state &= ~QStyle.StateFlag.State_HasFocus
             option.palette.setColor(QPalette.ColorRole.Highlight, QColor("#e8eef8"))
             option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#111111"))
@@ -214,14 +212,15 @@ class EntryDetailsSelectionDelegate(QStyledItemDelegate):
             option.font = font
         super().paint(painter, option, index)
 
-
+# ==============================================================================================
+# Class: StatusColourSelectionDelegate
+# Description: Keep each item's foreground colour when its table row is selected.
+# ==============================================================================================
 class StatusColourSelectionDelegate(QStyledItemDelegate):
-    """Keep each item's foreground colour when its table row is selected."""
-
+    
     def paint(self, painter, option, index) -> None:
         option = option.__class__(option)
         if option.state & QStyle.StateFlag.State_Selected:
-            # Selection belongs to the entire row, not the clicked cell alone.
             option.state &= ~QStyle.StateFlag.State_HasFocus
             foreground = index.data(Qt.ItemDataRole.ForegroundRole)
             if foreground is not None:
@@ -235,19 +234,46 @@ class StatusColourSelectionDelegate(QStyledItemDelegate):
                 )
         super().paint(painter, option, index)
 
-
+# ==============================================================================================
+# Function: centered_table_item
+# Description: Make all data cells consistent in Overview and Entry details.
+#
+# Inputs:
+#   value                 : Input value [str].
+#
+# Outputs:
+#   return                : QTableWidgetItem.
+# ==============================================================================================
 def centered_table_item(value: str) -> QTableWidgetItem:
-    """Make all data cells consistent in Overview and Entry details."""
     item = QTableWidgetItem(value)
     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
     return item
 
-
+# ==============================================================================================
+# Function: format_capacity
+# Description: Show no more than one decimal, without a redundant trailing zero.
+#
+# Inputs:
+#   value                 : Input value [float | None].
+#
+# Outputs:
+#   return                : str.
+# ==============================================================================================
 def format_capacity(value: float | None) -> str:
-    """Show no more than one decimal, without a redundant trailing zero."""
     return "-" if value is None else f"{value:.1f}".rstrip("0").rstrip(".")
 
-
+# ==============================================================================================
+# Class: EntriesThread
+# Description: Defines the entries thread and groups its related data and behaviour.
+#
+# Attributes:
+#   trajectories            : Data used by the class.
+#   airspace                : Data used by the class.
+#   minimum_time_seconds    : Data used by the class.
+#   reentry_time_seconds    : Data used by the class.
+#   result                  : Data used by the class.
+#   error_message           : Data used by the class.
+# ==============================================================================================
 class EntriesThread(QThread):
     progress = Signal(int)
 
@@ -279,29 +305,73 @@ class EntriesThread(QThread):
         except Exception as error:
             self.error_message = str(error)
 
-
+# ==============================================================================================
+# Class: SectorPolygonItem
+# Description: Defines the sector polygon item and groups its related data and behaviour.
+#
+# Attributes:
+#   sector_name             : Data used by the class.
+#   callback                : Data used by the class.
+# ==============================================================================================
 class SectorPolygonItem(QGraphicsPolygonItem):
+
     def __init__(self, sector_name: str, polygon: QPolygonF, callback) -> None:
         super().__init__(polygon)
         self.sector_name = sector_name
         self.callback = callback
         self.setAcceptHoverEvents(True)
+    
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.callback(self.sector_name)
             event.accept()
             return
         super().mousePressEvent(event)
+
+# ==============================================================================================
+# Class: SectorMapView
+# Description: Defines the sector map view and groups its related data and behaviour.
+#
+# Attributes:
+#   map_scene               : Data used by the class.
+#   _pan_origin             : Data used by the class.
+#   _pan_previous           : Data used by the class.
+#   _pan_dragging           : Data used by the class.
+#   _is_shutting_down       : Data used by the class.
+#   _tile_refresh_timer     : Data used by the class.
+#   empty_level_label       : Data used by the class.
+#   osm_attribution         : Data used by the class.
+#   track_items             : Data used by the class.
+#   inspector_mode          : Data used by the class.
+#   sector_items            : Data used by the class.
+#   sector_labels           : Data used by the class.
+#   label_positions         : Data used by the class.
+#   selected_sector         : Data used by the class.
+#   sector_statuses         : Data used by the class.
+#   overlays_visible        : Data used by the class.
+#   map_rect                : Data used by the class.
+#   zoom_level              : Data used by the class.
+#   reserved_right_px       : Data used by the class.
+#   last_click_scene_pos    : Data used by the class.
+#   tile_cache              : Data used by the class.
+#   tile_items              : Data used by the class.
+#   pending_tiles           : Data used by the class.
+#   visible_tile_keys       : Data used by the class.
+#   active_tile_zoom        : Data used by the class.
+#   tile_queue              : Data used by the class.
+#   network                 : Data used by the class.
+# ==============================================================================================
 class SectorMapView(QGraphicsView):
     sector_clicked = Signal(str)
     view_changed = Signal()
     TILE_SIZE = 256
-    TILE_ZOOM = 6  # Coordinate reference only: rendered OSM zoom varies with the view.
+    TILE_ZOOM = 6
     MIN_TILE_ZOOM = 2
     MAX_TILE_ZOOM = 17
     MAX_VISIBLE_TILES = 144
     MAX_TILE_REQUESTS = 8
     MAX_MEMORY_TILES = 280
+    
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.map_scene = QGraphicsScene(self)
@@ -309,8 +379,6 @@ class SectorMapView(QGraphicsView):
         world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
         self.map_scene.setSceneRect(QRectF(0, 0, world_size, world_size))
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        # Navigation is handled by the view, rather than by graphics items.
-        # This allows dragging even when the initial point is on a sector.
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -327,8 +395,6 @@ class SectorMapView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor("#b8c8b0")))
         self.setFrameShape(QFrame.Shape.NoFrame)
-        # Small viewport overlay shown when the selected flight level has no
-        # sector geometry in the 2D map. It stays centred while the map moves.
         self.empty_level_label = QLabel(self.viewport())
         self.empty_level_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_level_label.setStyleSheet(
@@ -338,14 +404,13 @@ class SectorMapView(QGraphicsView):
         self.empty_level_label.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
-        # Keep OSM attribution fixed to the viewport, including during panning.
         self.osm_attribution = QLabel(OSM_ATTRIBUTION, self.viewport())
         self.osm_attribution.setOpenExternalLinks(True)
         self.osm_attribution.setStyleSheet(OSM_ATTRIBUTION_STYLE)
         self.osm_attribution.adjustSize()
         self.position_osm_attribution()
         self.track_items: list[QGraphicsItem] = []
-        self.inspector_mode = False  # Only the Flight Inspector uses the distinct route palette.
+        self.inspector_mode = False
         self.sector_items: dict[str, list[QGraphicsPolygonItem]] = {}
         self.sector_labels: dict[str, QGraphicsSimpleTextItem] = {}
         self.label_positions: dict[str, QPointF] = {}
@@ -354,7 +419,6 @@ class SectorMapView(QGraphicsView):
         self.overlays_visible = True
         self.map_rect = QRectF()
         self.zoom_level = 0
-        # Pixels kept free at the right of the map while the sector card is open.
         self.reserved_right_px = 0
         self.last_click_scene_pos: QPointF | None = None
         self.tile_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
@@ -377,8 +441,6 @@ class SectorMapView(QGraphicsView):
 
     def position_osm_attribution(self) -> None:
         label = self.osm_attribution
-        # Bottom right like a normal web map. Move left of an open card so
-        # the required attribution always remains visible and clickable.
         right = 8 + getattr(self, "reserved_right_px", 0)
         label.move(max(5, self.viewport().width() - label.width() - right),
                    max(5, self.viewport().height() - label.height() - 8))
@@ -387,14 +449,11 @@ class SectorMapView(QGraphicsView):
     def viewport_changed(self) -> None:
         if self._is_shutting_down:
             return
-        # While dragging/scrolling, group rapid updates into one tile fetch.
-        # Drawing the cached image continues smoothly between requests.
         self._tile_refresh_timer.start()
         self.center_empty_level_message()
         self.view_changed.emit()
 
     def center_empty_level_message(self) -> None:
-        """Keep the empty-level notice centred over the visible map area."""
         if not hasattr(self, "empty_level_label") or self.empty_level_label.isHidden():
             return
         self.empty_level_label.adjustSize()
@@ -404,7 +463,6 @@ class SectorMapView(QGraphicsView):
         self.empty_level_label.raise_()
 
     def _pan_by_pixels(self, dx: int, dy: int) -> None:
-        """Move the map in screen pixels, regardless of its current zoom."""
         if dx:
             bar = self.horizontalScrollBar()
             bar.setValue(bar.value() - int(dx))
@@ -446,8 +504,6 @@ class SectorMapView(QGraphicsView):
             self._pan_dragging = False
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
             if not was_dragging and self.overlays_visible:
-                # Select on release rather than on press: clicking selects a
-                # sector, but dragging from the sector pans the map normally.
                 for item in self.items(event.position().toPoint()):
                     if isinstance(item, SectorPolygonItem):
                         self.sector_clicked.emit(item.sector_name)
@@ -457,8 +513,6 @@ class SectorMapView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def _zoom_by_steps(self, steps: float, anchor: QPoint | None = None) -> None:
-        """Zoom about the pointer, keeping its geographic location stationary."""
-        # Keep the existing toolbar range, including for trackpad pinches.
         target = max(-4.0, min(28.0, self.zoom_level + float(steps)))
         change = target - self.zoom_level
         if abs(change) < 1e-6:
@@ -478,7 +532,6 @@ class SectorMapView(QGraphicsView):
         if (event.type() != QEvent.Type.NativeGesture
                 or event.gestureType() != Qt.NativeGestureType.ZoomNativeGesture):
             return False
-        # Native macOS two-finger pinch zooms at the gesture position.
         magnification = max(0.05, 1.0 + float(event.value()))
         self._zoom_by_steps(
             log(magnification) / log(1.18), event.position().toPoint()
@@ -492,8 +545,6 @@ class SectorMapView(QGraphicsView):
         return super().viewportEvent(event)
 
     def event(self, event) -> bool:
-        # Qt may deliver native gestures to either the viewport or the view,
-        # depending on macOS/PySide6 version and which widget has focus.
         if self._handle_native_pinch(event):
             return True
         return super().event(event)
@@ -502,6 +553,7 @@ class SectorMapView(QGraphicsView):
         lon = float(longitude) / 60.0
         lat = float(latitude) / 60.0
         return lon, max(-85.0511, min(85.0511, lat))
+
     def world_point(self, longitude: float, latitude: float) -> QPointF:
         lon, lat = self.coordinate_degrees(longitude, latitude)
         world_size = self.TILE_SIZE * (2 ** self.TILE_ZOOM)
@@ -512,6 +564,7 @@ class SectorMapView(QGraphicsView):
             - log(tan(lat_rad) + 1.0 / max(1e-12, __import__("math").cos(lat_rad))) / pi
         ) / 2.0 * world_size
         return QPointF(x, y)
+    
     def polygon_geometries(self, geometry):
         if geometry is None or getattr(geometry, "is_empty", True):
             return []
@@ -521,6 +574,7 @@ class SectorMapView(QGraphicsView):
         for part in getattr(geometry, "geoms", []):
             polygons.extend(self.polygon_geometries(part))
         return polygons
+    
     def geometry_at_level(self, sector, flight_level: int):
         polygons = []
         for volume in getattr(sector, "volumes", []):
@@ -535,8 +589,8 @@ class SectorMapView(QGraphicsView):
             return unary_union(polygons)
         except Exception:
             return None
+    
     def label_anchor(self, geometry) -> QPointF:
-        # Keep the label inside the largest connected part of the visible sector.
         polygons = self.polygon_geometries(geometry)
         polygon = max(polygons, key=lambda item: item.area)
         try:
@@ -547,8 +601,6 @@ class SectorMapView(QGraphicsView):
 
     @staticmethod
     def center_label(label: QGraphicsSimpleTextItem) -> None:
-        # Translate in item-local coordinates so the text stays centered even
-        # when the map is zoomed (ItemIgnoresTransformations).
         center = label.boundingRect().center()
         label.setTransform(QTransform.fromTranslate(-center.x(), -center.y()))
 
@@ -557,8 +609,8 @@ class SectorMapView(QGraphicsView):
         pen.setWidthF(1.15)
         pen.setCosmetic(True)
         return pen
+    
     def selected_pen(self, sector_name: str) -> QPen:
-        # Use a stronger border matching the sector's current status colour.
         status = getattr(self, "sector_statuses", {}).get(sector_name)
         if status == "overloaded":
             color = QColor("#b91c1c")
@@ -570,13 +622,13 @@ class SectorMapView(QGraphicsView):
         pen.setWidthF(3.0)
         pen.setCosmetic(True)
         return pen
+    
     def normal_brush(self) -> QBrush:
         color = QColor("#8db7d6")
         color.setAlpha(72)
         return QBrush(color)
 
     def selected_normal_brush(self) -> QBrush:
-        # Same blue tone as the normal sector, with a clearly stronger intensity.
         color = QColor("#6fa9d2")
         color.setAlpha(235)
         return QBrush(color)
@@ -587,7 +639,6 @@ class SectorMapView(QGraphicsView):
         return QBrush(color)
 
     def selected_warning_brush(self) -> QBrush:
-        # Same orange tone as the warning state, with a slightly stronger intensity.
         color = QColor("#f59e0b")
         color.setAlpha(190)
         return QBrush(color)
@@ -598,7 +649,6 @@ class SectorMapView(QGraphicsView):
         return QBrush(color)
 
     def selected_overloaded_brush(self) -> QBrush:
-        # Same red tone as the overloaded state, with a slightly stronger intensity.
         color = QColor("#dc2626")
         color.setAlpha(200)
         return QBrush(color)
@@ -627,8 +677,8 @@ class SectorMapView(QGraphicsView):
                     self.selected_pen(name) if name == self.selected_sector else self.normal_pen()
                 )
                 item.setBrush(self.status_brush(name, selected=name == self.selected_sector))
+    
     def set_sector_overlays_visible(self, visible: bool) -> None:
-        """Hide the sector shapes/labels without changing the basemap or Fit."""
         self.overlays_visible = visible
         for items in self.sector_items.values():
             for item in items:
@@ -637,7 +687,6 @@ class SectorMapView(QGraphicsView):
             label.setVisible(visible)
 
     def reference_bounds(self, sectors, flight_level: int) -> list[tuple[float, float, float, float]]:
-        """Get map bounds from inactive sectors, without drawing their polygons."""
         bounds = []
         for sector in sectors:
             for volume in getattr(sector, "volumes", []):
@@ -656,7 +705,6 @@ class SectorMapView(QGraphicsView):
         return bounds
 
     def display_flight_path(self, trajectory, entry, exit_assessment=None) -> None:
-        """Render the SO6 route, entry point and reason-specific end marker."""
         for item in self.track_items:
             self.map_scene.removeItem(item)
         self.track_items.clear()
@@ -668,8 +716,6 @@ class SectorMapView(QGraphicsView):
             path = QPainterPath(start)
             path.lineTo(finish)
             if self.inspector_mode:
-                # White underlay keeps the blue flight track distinguishable
-                # from satellite imagery and the violet selected-sector border.
                 halo_pen = QPen(QColor("#ffffff"), 6.5)
                 halo_pen.setCosmetic(True)
                 halo = self.map_scene.addPath(path, halo_pen)
@@ -691,7 +737,7 @@ class SectorMapView(QGraphicsView):
         ):
             point = position_at(trajectory, when)
             if point is None:
-                continue  # No extrapolation across SO6 gaps.
+                continue
             position = self.world_point(point.longitude, point.latitude)
             is_end = name == "End of stay"
             kind = exit_assessment.kind if is_end and exit_assessment else "unconfirmed"
@@ -699,19 +745,15 @@ class SectorMapView(QGraphicsView):
                 colour = "#059669"
                 shape = "circle"
             elif kind in {"sector_closed", "configuration_change"}:
-                colour = "#d97706"  # Amber square: operational deactivation.
+                colour = "#d97706"
                 shape = "square"
             elif kind in {"boundary_exit", "vertical_exit"}:
-                colour = "#e36236"  # Orange circle: confirmed volume exit.
+                colour = "#e36236"
                 shape = "circle"
             else:
-                colour = "#64748b"  # Grey square: reason not confirmed.
+                colour = "#64748b"
                 shape = "square"
-            # Markers are HUD-style symbols: they stay the SAME size on screen
-            # even when the route/sector is fitted at a different map scale or
-            # when the user zooms. Previously, 12/14 scene-unit markers were
-            # magnified by the view transform and varied greatly between flights.
-            marker_size = 14.0  # Device-independent screen pixels, all exit types.
+            marker_size = 14.0
             marker_radius = marker_size / 2.0
             marker_pen = QPen(QColor("#ffffff"), 2)
             marker_pen.setCosmetic(True)
@@ -738,17 +780,11 @@ class SectorMapView(QGraphicsView):
             bounds = bounds.united(item.sceneBoundingRect())
         if not bounds.isEmpty():
             self.map_rect = bounds.adjusted(-20, -20, 20, 20)
-        self.fit_to_sectors()  # Fetch just the Flight Inspector viewport at its final scale.
+        self.fit_to_sectors()
         if self.inspector_mode:
             self.position_inspector_sector_label(trajectory, entry)
 
     def position_inspector_sector_label(self, trajectory, entry) -> None:
-        """Keep the selected-sector name readable and off the flight track.
-
-        Test a small set of screen-space candidates within the polygon. Screen
-        space matters because labels ignore map zoom (constant font size).
-        This is display-only; the entry detector and sector geometry are unchanged.
-        """
         label = self.sector_labels.get(entry.sector_name)
         polygons = self.sector_items.get(entry.sector_name, [])
         anchor = self.label_positions.get(entry.sector_name)
@@ -778,7 +814,6 @@ class SectorMapView(QGraphicsView):
                 markers.append((float(marker.x()), float(marker.y())))
 
         def contained(x: float, y: float) -> bool:
-            # Check the entire label rectangle, not just the center.
             offsets = ((0, 0), (-half_width, -half_height),
                        (-half_width, half_height), (half_width, -half_height),
                        (half_width, half_height))
@@ -820,8 +855,6 @@ class SectorMapView(QGraphicsView):
                 (hypot(x - mx, y - my) for mx, my in markers),
                 default=120.0,
             )
-            # Prefer positions clear of both markers and trajectory; avoid
-            # moving too far from the natural (polylabel) anchor.
             clearance = min(route_distance - half_width, marker_distance - half_width - 9)
             score = clearance - 0.025 * hypot(dx, dy)
             if best is None or score > best[0]:
@@ -834,8 +867,6 @@ class SectorMapView(QGraphicsView):
         for item in self.track_items:
             self.map_scene.removeItem(item)
         self.track_items.clear()
-        # Remove only sector graphics. Keep map tiles and in-flight requests so
-        # an empty time interval cannot leave a stray tile or a blank scene.
         for items in self.sector_items.values():
             for item in items:
                 self.map_scene.removeItem(item)
@@ -851,12 +882,6 @@ class SectorMapView(QGraphicsView):
         sector_geometries = []
         bounds = []
         for sector in sectors:
-            # In Flight Inspector the supplied sector has already been reduced
-            # to the volumes relevant to the flight's entry/end altitude band.
-            # Do NOT filter it again at one FL: at an upper boundary such as
-            # FL245 the normal half-open interval would hide the entire sector,
-            # and at FL71 it would hide the upper airblocks containing the end.
-            # Overview keeps its original single-FL rendering unchanged.
             geometry = (
                 sector.footprint if self.inspector_mode
                 else self.geometry_at_level(sector, flight_level)
@@ -875,8 +900,6 @@ class SectorMapView(QGraphicsView):
             except Exception:
                 continue
 
-        # In the 2D overview, make it explicit when this flight level has no
-        # drawable sectors. Do not show this notice in Flight Inspector.
         if not self.inspector_mode and no_sectors_on_day:
             self.empty_level_label.setText("No sectors available on this date")
             self.empty_level_label.adjustSize()
@@ -892,9 +915,6 @@ class SectorMapView(QGraphicsView):
         else:
             self.empty_level_label.hide()
 
-        # If no sector is active at this time, keep the previous fitted area.
-        # On the first such interval, use the closest operational configuration
-        # as a geographic reference, but do not display its sector shapes.
         if not bounds and self.map_rect.isEmpty() and reference_sectors:
             bounds = self.reference_bounds(reference_sectors, flight_level)
 
@@ -913,11 +933,7 @@ class SectorMapView(QGraphicsView):
                 height + 2 * padding,
             )
         elif self.map_rect.isEmpty():
-            # The loaded data contains no sector geometry at this flight level.
             self.map_rect = self.europe_rect()
-
-        # Do not preload the entire sector footprint: only fetch tiles actually
-        # visible at the camera's current zoom after fit_to_sectors().
 
         label_candidates = []
         for sector, geometry in sector_geometries:
@@ -948,8 +964,6 @@ class SectorMapView(QGraphicsView):
         label_limit = 42 if len(label_candidates) <= 55 else 30
         for _, sector_name, position in label_candidates[:label_limit]:
             label = QGraphicsSimpleTextItem(sector_name)
-            # Inspector: plain black label without an outline.
-            # Overview retains its original compact labels.
             font = QFont("Arial", 11 if self.inspector_mode else 7)
             font.setWeight(QFont.Weight.Bold if self.inspector_mode else QFont.Weight.DemiBold)
             label.setFont(font)
@@ -966,16 +980,9 @@ class SectorMapView(QGraphicsView):
             self.map_scene.addItem(label)
             self.sector_labels[sector_name] = label
 
-        # The default view and Fit now use the same rectangle, even if there
-        # are no polygons in the current window.
         self.fit_to_sectors()
+    
     def tile_zoom_for_view(self) -> int:
-        """Choose map detail so a 256px OSM tile never gets upscaled.
-
-        Sector polygons remain in the unchanged zoom-6 Mercator coordinate
-        system. The map tile imagery alone changes resolution and scale.
-        Using devicePixelRatioF also keeps the map sharp on Retina displays.
-        """
         device_pixels = max(1.0, float(self.viewport().devicePixelRatioF()))
         display_scale = max(1e-6, abs(self.transform().m11())) * device_pixels
         detail = self.TILE_ZOOM + ceil(log2(display_scale))
@@ -985,7 +992,6 @@ class SectorMapView(QGraphicsView):
         return self.TILE_SIZE * (2.0 ** (self.TILE_ZOOM - zoom))
 
     def _visible_tile_set(self, rect: QRectF, zoom: int) -> set[tuple[int, int, int]]:
-        """Only the viewport; no large preloading beyond the visible map."""
         span = self._tile_span(zoom)
         max_index = (1 << zoom) - 1
         x0 = max(0, min(max_index, floor(rect.left() / span)))
@@ -1001,16 +1007,12 @@ class SectorMapView(QGraphicsView):
         return {(zoom, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
 
     def load_background_tiles(self, rect: QRectF) -> None:
-        """Draw cached map tiles and queue only those visible at the new zoom."""
         zoom = self.tile_zoom_for_view()
         keys = self._visible_tile_set(rect, zoom)
         while zoom > self.MIN_TILE_ZOOM and len(keys) > self.MAX_VISIBLE_TILES:
             zoom -= 1
             keys = self._visible_tile_set(rect, zoom)
 
-        # Prefetch one surrounding ring at the current detail level. This
-        # prevents blank strips while the user drags the map, without fetching
-        # a large region or reducing the resolution of the visible viewport.
         padding = self._tile_span(zoom)
         nearby = self._visible_tile_set(
             rect.adjusted(-padding, -padding, padding, padding), zoom
@@ -1020,8 +1022,6 @@ class SectorMapView(QGraphicsView):
 
         self.active_tile_zoom = zoom
         self.visible_tile_keys = keys
-        # Preserve the preceding zoom as a temporary fallback while sharper
-        # tiles arrive; never accumulate a stack of obsolete zoom levels.
         obsolete_levels = {key[0] for key in self.tile_items if key[0] != zoom}
         previous_zoom = min(obsolete_levels, key=lambda level: abs(level - zoom)) if obsolete_levels else None
         for key, item in list(self.tile_items.items()):
@@ -1062,7 +1062,6 @@ class SectorMapView(QGraphicsView):
         self.load_background_tiles(visible)
 
     def _request_next_tiles(self) -> None:
-        """Limit concurrent requests; panning replaces the old request queue."""
         if self._is_shutting_down:
             return
         while len(self.pending_tiles) < self.MAX_TILE_REQUESTS and self.tile_queue:
@@ -1095,16 +1094,12 @@ class SectorMapView(QGraphicsView):
         self._request_next_tiles()
 
     def shutdown(self) -> None:
-        """Stop tile callbacks before the Qt widgets are destroyed on macOS."""
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
         self._tile_refresh_timer.stop()
         self.tile_queue.clear()
         self.visible_tile_keys.clear()
-        # The finished lambdas capture both the reply and this widget. Letting
-        # Qt destroy an in-flight reply during interpreter teardown can call
-        # back into an already destroyed native widget.
         for reply in tuple(self.pending_tiles):
             try:
                 reply.finished.disconnect()
@@ -1126,11 +1121,10 @@ class SectorMapView(QGraphicsView):
         tile.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         tile.setScale(span / self.TILE_SIZE)
         tile.setPos(x * span, y * span)
-        tile.setZValue(-100)  # Sectors and traffic stay above the cartography.
+        tile.setZValue(-100)
         self.tile_items[key] = tile
 
     def _discard_old_tiles_if_complete(self) -> None:
-        """Swap out the blurry fallback only when every visible tile is ready."""
         if not self.visible_tile_keys.issubset(self.tile_items):
             return
         for key, item in list(self.tile_items.items()):
@@ -1162,6 +1156,7 @@ class SectorMapView(QGraphicsView):
         label.setZValue(36 if self.inspector_mode else 25)
         self.map_scene.addItem(label)
         self.sector_labels[sector_name] = label
+    
     def highlight_sector(self, sector_name: str | None) -> None:
         self.selected_sector = sector_name
         if sector_name:
@@ -1169,12 +1164,9 @@ class SectorMapView(QGraphicsView):
         for name, items in self.sector_items.items():
             selected = name == sector_name
             for item in items:
-                # Selection keeps the status fill and adds a much stronger status-coloured border.
                 item.setPen(self.selected_pen(name) if selected else self.normal_pen())
                 item.setBrush(self.status_brush(name, selected=selected))
                 if selected and self.inspector_mode:
-                    # Keep sector and flight visually distinct; no demand status
-                    # is inferred from this one-flight inspection.
                     boundary = QPen(QColor("#7c3aed"), 2.6)
                     boundary.setCosmetic(True)
                     item.setPen(boundary)
@@ -1193,6 +1185,7 @@ class SectorMapView(QGraphicsView):
                     else "#063f78" if name == sector_name else "#17324a"
                 ))
             )
+    
     def europe_rect(self) -> QRectF:
         north_west = self.world_point(-15.0 * 60.0, 72.0 * 60.0)
         south_east = self.world_point(40.0 * 60.0, 30.0 * 60.0)
@@ -1201,19 +1194,15 @@ class SectorMapView(QGraphicsView):
         right = max(north_west.x(), south_east.x())
         bottom = max(north_west.y(), south_east.y())
         return QRectF(left, top, right - left, bottom - top)
+    
     def fit_to_europe(self) -> None:
         rect = self.europe_rect()
         self.resetTransform()
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.zoom_level = 0
         self.viewport_changed()
+    
     def set_card_reserved_space(self, pixels: int) -> None:
-        """Reframe the map with a clear strip for the sector information card.
-
-        The QGraphicsScene (polygons + basemap tiles) stays unchanged. Only
-        the camera transform/centre changes, so clickable sector coordinates
-        remain correct and we never move individual shapes out of alignment.
-        """
         pixels = max(0, int(pixels))
         if pixels == self.reserved_right_px:
             return
@@ -1222,16 +1211,9 @@ class SectorMapView(QGraphicsView):
         if pixels:
             self.keep_sectors_clear_of_card()
         else:
-            # Closing the card must never change zoom or pan. Fit is an
-            # explicit user action, not a side effect of dismissing the card.
             self.viewport_changed()
 
     def keep_sectors_clear_of_card(self) -> None:
-        """Pan the basemap first; zoom out only when panning cannot fit all sectors.
-
-        Keeping the current scale when there is already enough room makes the
-        card feel part of the map rather than triggering unnecessary zoom jumps.
-        """
         if self.map_rect.isEmpty() or not self.reserved_right_px:
             return
         viewport = self.viewport()
@@ -1249,9 +1231,6 @@ class SectorMapView(QGraphicsView):
         rect_width = bottom_right.x() - top_left.x()
         rect_height = bottom_right.y() - top_left.y()
         if self.zoom_level != 0:
-            # A zoomed-in user should not be returned to Fit merely by
-            # opening a sector card. Pan the selected sector into view while
-            # leaving the camera magnification exactly as it was.
             focus = self.label_positions.get(self.selected_sector)
             if focus is None:
                 focus = self.last_click_scene_pos
@@ -1271,8 +1250,6 @@ class SectorMapView(QGraphicsView):
             self.fit_to_sectors()
             return
 
-        # delta is the horizontal screen distance the *content* must move
-        # left. It can be negative when the sectors should move right.
         minimum_delta = bottom_right.x() - (available - inset)
         maximum_delta = top_left.x() - inset
         delta = max(minimum_delta, min(0.0, maximum_delta))
@@ -1286,23 +1263,16 @@ class SectorMapView(QGraphicsView):
             return
         self.resetTransform()
         if self.reserved_right_px:
-            # Fit ALL sector polygons in the uncovered portion of the viewport.
-            # Leave the right-hand portion to geographic tiles + the card.
-            # This is safer than trying to avoid only the selected polygon:
-            # nearby sectors stay visible and clickable too.
             width = max(1, self.viewport().width())
             height = max(1, self.viewport().height())
             reserved = min(self.reserved_right_px, max(0, width - 100))
             available = max(100, width - reserved)
-            inset = 12  # Additional separation between sector borders and card.
+            inset = 12
             scale = min(
                 max(1, available - 2 * inset) / self.map_rect.width(),
                 max(1, height - 2 * inset) / self.map_rect.height(),
             )
             self.scale(scale, scale)
-            # The scene point just to the RIGHT of sector-area centre maps to
-            # viewport centre. The actual sector centre is therefore shifted
-            # left by reserved / 2 screen pixels without clipping left sectors.
             focus = QPointF(
                 self.map_rect.center().x() + reserved / (2 * scale),
                 self.map_rect.center().y(),
@@ -1312,6 +1282,7 @@ class SectorMapView(QGraphicsView):
             self.fitInView(self.map_rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.zoom_level = 0
         self.viewport_changed()
+    
     def zoom_in(self) -> None:
         self._zoom_by_steps(1.0)
 
@@ -1319,12 +1290,6 @@ class SectorMapView(QGraphicsView):
         self._zoom_by_steps(-1.0)
 
     def wheelEvent(self, event) -> None:
-        """Zoom with a physical mouse wheel; pan with a trackpad scroll.
-
-        On macOS, mouse wheels can report pixelDelta and a scrolling phase,
-        so neither field identifies a trackpad by itself. Qt provides the
-        pointing device type; use it before classifying the gesture.
-        """
         pixels = event.pixelDelta()
         angle = event.angleDelta()
         control = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
@@ -1332,8 +1297,6 @@ class SectorMapView(QGraphicsView):
         device_type = device.type() if device is not None else None
         is_touchpad = device_type == QInputDevice.DeviceType.TouchPad
         is_mouse = device_type == QInputDevice.DeviceType.Mouse
-        # Fallback if a platform cannot identify the device: a pixel-precise
-        # scroll with phases is more likely a trackpad than a wheel notch.
         unidentified_trackpad = (
             not is_mouse and not is_touchpad
             and not pixels.isNull()
@@ -1345,31 +1308,35 @@ class SectorMapView(QGraphicsView):
             if dx or dy:
                 self._pan_by_pixels(dx, dy)
         elif not control and not angle.y() and not pixels.y():
-            # A horizontal mouse-wheel movement still pans horizontally.
             dx = pixels.x() if pixels.x() else round(angle.x() / 3)
             if dx:
                 self._pan_by_pixels(dx, 0)
         else:
-            # Physical wheel: zoom about the pointer, regardless of whether
-            # macOS supplied pixelDelta or a ScrollUpdate phase as well.
-            # Ctrl+trackpad scrolling remains an alternative zoom gesture.
             delta = angle.y() if angle.y() else pixels.y() * 2.0
             if delta:
                 self._zoom_by_steps(delta / 120.0, event.position().toPoint())
         event.accept()
+    
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.center_empty_level_message()
         self.position_osm_attribution()
         if self.reserved_right_px and not self.map_rect.isEmpty():
-            # Retain scale when the sectors fit; otherwise use a safe Fit.
             QTimer.singleShot(0, self.keep_sectors_clear_of_card)
         else:
             self.viewport_changed()
 
+# ==============================================================================================
+# Class: EntriesDayChart
+# Description: Continuous, window-based entries curve for one sector and selected day.
+#
+# Attributes:
+#   values                  : Data used by the class.
+#   peak_minute             : Data used by the class.
+#   peak_count              : Data used by the class.
+# ==============================================================================================
 class EntriesDayChart(QWidget):
-    """Continuous, window-based entries curve for one sector and selected day."""
-
+    
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.values: list[tuple[int, int]] = []
@@ -1397,7 +1364,6 @@ class EntriesDayChart(QWidget):
             return
         max_count = max((count for _, count in self.values), default=0)
         y_max = max(1, max_count)
-        # Horizontal grid and readable vertical scale.
         painter.setFont(QFont("Arial", 8))
         painter.setPen(QPen(QColor("#e5edf5"), 1))
         for fraction in (0, 0.5, 1):
@@ -1443,22 +1409,30 @@ class EntriesDayChart(QWidget):
             painter.drawPath(path)
             peak_x = left + (right-left) * (self.peak_minute or 0) / 1440
             peak_y = bottom - self.peak_count / y_max * (bottom-top)
-            # Draw the peak marker last, with a blue outline and solid fill,
-            # so it remains clearly visible directly on the curve.
             painter.setPen(QPen(QColor("#1d4ed8"), 1.2))
             painter.setBrush(QColor("#2563eb"))
             painter.drawEllipse(QPointF(peak_x, peak_y), 2.8, 2.8)
         painter.end()
 
-
+# ==============================================================================================
+# Class: SectorInfoCard
+# Description: Non-modal sector summary overlaid inside the map viewport.
+#
+# Attributes:
+#   _scroll_area            : Data used by the class.
+#   _content_widget         : Data used by the class.
+#   name_label              : Data used by the class.
+#   level_label             : Data used by the class.
+#   entries_value           : Data used by the class.
+#   capacity_caption        : Data used by the class.
+#   capacity_value          : Data used by the class.
+#   utilization_value       : Data used by the class.
+#   utilization_bar         : Data used by the class.
+#   entries_chart           : Data used by the class.
+#   peak_label              : Data used by the class.
+#   _preferred_height       : Data used by the class.
+# ==============================================================================================
 class SectorInfoCard(QFrame):
-    """Non-modal sector summary overlaid inside the map viewport.
-
-    The card must remain readable even when the map area becomes shorter, for
-    example while the section view is expanded. Instead of compressing labels,
-    metrics and the chart until they overlap, the card keeps its natural layout
-    inside a scroll area and only introduces vertical scrolling when required.
-    """
 
     close_requested = Signal()
     details_requested = Signal()
@@ -1596,7 +1570,6 @@ class SectorInfoCard(QFrame):
         self.hide()
 
     def preferred_height(self) -> int:
-        """Natural card height without any temporary viewport constraint."""
         if self._preferred_height <= 0:
             self._preferred_height = self._content_widget.sizeHint().height()
         return self._preferred_height
@@ -1609,7 +1582,6 @@ class SectorInfoCard(QFrame):
         return rule
 
     def _set_bar_color(self, color: str) -> None:
-        # QProgressBar has native macOS styling unless explicitly overridden.
         self.utilization_bar.setStyleSheet(
             styles.utilization_bar_qss(color)
         )
@@ -1655,14 +1627,18 @@ class SectorInfoCard(QFrame):
         self._preferred_height = self._content_widget.sizeHint().height()
         self.adjustSize()
 
-
+# ==============================================================================================
+# Class: SectorFootprintPreview
+# Description: Draw the true operational-sector shape, at the Overview flight level.
+#
+# Attributes:
+#   _sector_name            : Data used by the class.
+#   _flight_level           : Data used by the class.
+#   _status                 : Data used by the class.
+#   _shape                  : Data used by the class.
+# ==============================================================================================
 class SectorFootprintPreview(QFrame):
-    """Draw the true operational-sector shape, at the Overview flight level.
-
-    Uses the same joined volume geometry and Mercator projection as the map.
-    A self-contained painter avoids creating a second network-backed map view.
-    """
-
+    
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("entrySectorPreview")
@@ -1684,8 +1660,6 @@ class SectorFootprintPreview(QFrame):
         shape.setFillRule(Qt.FillRule.OddEvenFill)
         if geometry is not None and not getattr(geometry, "is_empty", True):
             for polygon in map_view.polygon_geometries(geometry):
-                # Exterior and interior rings follow the same coordinate
-                # conversion as SectorMapView: longitude/latitude in arcmin.
                 for ring in (polygon.exterior, *polygon.interiors):
                     points = QPolygonF([
                         map_view.world_point(lon, lat)
@@ -1705,7 +1679,6 @@ class SectorFootprintPreview(QFrame):
         painter.setBrush(QBrush(QColor("#f5f9fd")))
         painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 9, 9)
 
-        # Match the table text size (QWidget stylesheet: 13 px).
         preview_font = QFont(self.font())
         preview_font.setPixelSize(13)
 
@@ -1732,10 +1705,7 @@ class SectorFootprintPreview(QFrame):
             painter.end()
             return
 
-        # Fit the exact polygon(s) without changing their proportions. The
-        # scene-space projection also matches the one used in Overview.
         bounds = self._shape.boundingRect()
-        # Reclaim the space formerly reserved for the preview title.
         drawing_area = QRectF(13, 28, self.width() - 26, self.height() - 58)
         width = max(bounds.width(), 1e-9)
         height = max(bounds.height(), 1e-9)
@@ -1769,8 +1739,40 @@ class SectorFootprintPreview(QFrame):
                          f"{self._sector_name}  ·  FL{self._flight_level}")
         painter.end()
 
-
+# ==============================================================================================
+# Class: MainWindow
+# Description: Defines the main window and groups its related data and behaviour.
+#
+# Attributes:
+#   airspace                : Data used by the class.
+#   trajectories            : Data used by the class.
+#   trajectories_by_id      : Data used by the class.
+#   entries                 : Data used by the class.
+#   entry_index             : Data used by the class.
+#   entry_thread            : Data used by the class.
+#   _data_ready             : Data used by the class.
+#   entry_delay_timer       : Data used by the class.
+#   playback_timer          : Data used by the class.
+#   trajectory_bounds       : Data used by the class.
+#   traffic_start_times     : Data used by the class.
+#   traffic_end_times       : Data used by the class.
+#   _active_sector_count    : Data used by the class.
+#   current_sector_name     : Data used by the class.
+#   _card_focus_scene_pos   : Data used by the class.
+#   _card_reposition_timer  : Data used by the class.
+#   _refreshing_sectors     : Data used by the class.
+#   _timeline_key           : Data used by the class.
+#   _allow_exact_time       : Data used by the class.
+#   capacities              : Data used by the class.
+#   capacity_by_sector      : Data used by the class.
+#   cos_dates_by_centre     : Data used by the class.
+#   file_paths              : Data used by the class.
+#   file_inputs             : Data used by the class.
+#   file_requirement_labels : Data used by the class.
+#   browse_buttons          : Data used by the class.
+# ==============================================================================================
 class MainWindow(QMainWindow):
+
     def __init__(self) -> None:
         super().__init__()
         self.airspace = None
@@ -1788,7 +1790,6 @@ class MainWindow(QMainWindow):
         self.playback_timer.setInterval(800)
         self.playback_timer.timeout.connect(self.advance_playback)
         self.trajectory_bounds: tuple[datetime, datetime] | None = None
-        # Sorted segment time boundaries permit quick SO6 traffic checks for any date/window.
         self.traffic_start_times: list[datetime] = []
         self.traffic_end_times: list[datetime] = []
         self._active_sector_count = 0
@@ -1808,9 +1809,6 @@ class MainWindow(QMainWindow):
         self.file_inputs: dict[str, QLineEdit] = {}
         self.file_requirement_labels: dict[str, QLabel] = {}
         self.browse_buttons: dict[str, QPushButton] = {}
-        # Keep the Windows taskbar/application identity aligned with the window
-        # caption. A separate generic app name can otherwise appear alongside
-        # the window title and look duplicated in the taskbar tab.
         app = QApplication.instance()
         if app is not None:
             app.setApplicationName("Project 1")
@@ -1821,18 +1819,16 @@ class MainWindow(QMainWindow):
         self.apply_style()
         self._apply_windows_arrow_compatibility()
         self.show_files_page()
+    
     def build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        # Balance the outer vertical padding: keep the same overall space
-        # while leaving equal breathing room above and below the panels.
         layout.setContentsMargins(28, 13, 28, 13)
         layout.setSpacing(0)
         layout.addWidget(self.create_top_nav())
         layout.addSpacing(16)
         self.pages = QStackedWidget()
-        # Files is deliberately the first page in the workflow.
         self.files_page = self.create_files_page()
         self.overview_page = self.create_overview_page()
         self.entries_page = self.create_entries_page()
@@ -1842,6 +1838,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.entries_page)
         self.pages.addWidget(self.export_page)
         layout.addWidget(self.pages)
+    
     def create_top_nav(self) -> QFrame:
         nav = QFrame()
         nav.setObjectName("topNav")
@@ -1861,9 +1858,6 @@ class MainWindow(QMainWindow):
         self.export_button.setObjectName("navButton")
         self.export_button.setCheckable(True)
 
-        # Before the input files have been loaded, Files is the only
-        # available workflow page. Reveal the remaining navigation buttons
-        # after a successful load.
         self.overview_button.hide()
         self.entries_button.hide()
         self.export_button.hide()
@@ -1884,8 +1878,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.export_button)
         layout.addStretch()
         return nav
+    
     def set_data_navigation_visible(self, visible: bool) -> None:
-        """Show analysis pages only after the input data has loaded successfully."""
         self.overview_button.setVisible(visible)
         self.entries_button.setVisible(visible)
         self.export_button.setVisible(visible)
@@ -1896,11 +1890,10 @@ class MainWindow(QMainWindow):
             self.close_sector_card()
         self.pages.setCurrentWidget(self.files_page)
         self.files_button.setChecked(True)
+    
     def show_overview_page(self) -> None:
         self.pages.setCurrentWidget(self.overview_page)
         self.overview_button.setChecked(True)
-        # Avoid the default blue text selection on the day in QDateEdit.
-        # Defer focus until the stacked Overview page becomes visible.
         QTimer.singleShot(
             0, lambda: self.sector_map.setFocus(Qt.FocusReason.OtherFocusReason)
         )
@@ -1922,23 +1915,18 @@ class MainWindow(QMainWindow):
         self.refresh_export_parameters()
 
     def ensure_entries_sector_selected(self) -> None:
-        """Avoid an empty Entry details view when active sectors are available."""
         if self.entry_sector_input.count() == 0:
             return
         names = [self.entry_sector_input.itemText(i)
                  for i in range(self.entry_sector_input.count())]
         if self.current_sector_name in names:
-            # Preserve the sector chosen from Overview or its floating card.
             if self.entry_sector_input.currentText() != self.current_sector_name:
                 self.entry_sector_input.setCurrentText(self.current_sector_name)
             return
-        # Select the first available sector. The existing signal/slot takes
-        # care of selecting its table row and filling the entry table.
         self.entry_sector_input.setCurrentIndex(0)
         self.select_sector_from_entries(self.entry_sector_input.currentText())
 
     def update_entry_sector_preview(self, sector_name: str | None) -> None:
-        """Render the same operational geometry and status as the Overview map."""
         geometry = None
         if sector_name and self.airspace is not None:
             sector = self.airspace.operational_sector(sector_name)
@@ -2038,6 +2026,7 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         self.update_files_status()
         return page
+    
     def select_file(self, key: str) -> None:
         _, extension, required = FILE_TYPES[key]
         filename, _ = QFileDialog.getOpenFileName(
@@ -2059,6 +2048,7 @@ class MainWindow(QMainWindow):
         requirement.style().polish(requirement)
         requirement.update()
         self.update_files_status()
+    
     def load_default_files(self) -> None:
         data_dir = Path(__file__).resolve().parents[2] / "data"
         if not data_dir.exists():
@@ -2071,8 +2061,6 @@ class MainWindow(QMainWindow):
         missing = []
         for key, default_name in DEFAULT_FILES.items():
             path = data_dir / default_name
-            # Small fallback in case the project copy has a slightly
-            # different filename but the same extension.
             if not path.exists():
                 extension = FILE_TYPES[key][1]
                 candidates = sorted(data_dir.glob(extension))
@@ -2098,19 +2086,23 @@ class MainWindow(QMainWindow):
                 "These files were not found in data/:\n\n"
                 + "\n".join(missing),
             )
+    
     def update_files_status(self) -> None:
         required_keys = [key for key, (_, _, required) in FILE_TYPES.items() if required]
         selected = sum(key in self.file_paths for key in required_keys)
         self.files_status.setText(f"{selected} / {len(required_keys)} required files selected")
+    
     def update_load_progress(self, value: int, text: str) -> None:
         self.load_progress.setValue(value)
         self.load_progress_label.setText(text)
         QApplication.processEvents()
+    
     def set_loading_state(self, loading: bool) -> None:
         self.load_button.setEnabled(not loading)
         self.default_files_button.setEnabled(not loading)
         for button in self.browse_buttons.values():
             button.setEnabled(not loading)
+    
     def create_overview_page(self) -> QWidget:
         page = QWidget()
         main_layout = QVBoxLayout(page)
@@ -2192,8 +2184,6 @@ class MainWindow(QMainWindow):
         self.reentry_time_input.valueChanged.connect(self.entry_parameters_changed)
         parameters_layout.addWidget(self.reentry_time_input)
         parameters_layout.addSpacing(15)
-        # Clear any residual text selection after arrows or completed edits
-        # for all five numeric controls, without disabling manual input.
         for spinbox in (
             self.window_input, self.step_input, self.flight_level_input,
             self.minimum_time_input, self.reentry_time_input,
@@ -2253,7 +2243,6 @@ class MainWindow(QMainWindow):
         self.sector_table.horizontalHeaderItem(2).setToolTip(
             "Capacity for the selected Window, calculated from the hourly CSV capacity."
         )
-        # Three equal-width columns, regardless of their current contents.
         self.sector_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.sector_table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.sector_table.verticalHeader().setVisible(False)
@@ -2263,7 +2252,6 @@ class MainWindow(QMainWindow):
         self.sector_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.sector_table.itemSelectionChanged.connect(self.update_selected_sector)
         self.sector_table.cellClicked.connect(self.show_sector_card_from_table)
-        # The summary is an overlay on the map; the table uses the full height.
         left_layout.addWidget(self.sector_table, 1)
         content.addWidget(left_panel)
 
@@ -2311,13 +2299,11 @@ class MainWindow(QMainWindow):
         self.sector_map.sector_clicked.connect(self.show_sector_card_from_map)
         self.sector_map.view_changed.connect(self.schedule_sector_card_position)
         self.sector_map.section_expanded_changed.connect(self.on_section_expanded_changed)
-        # Keep the mode selector beside the FL indicator in the existing header.
         map_header.insertSpacing(map_header.indexOf(self.map_level_label) + 1, 12)
         map_header.insertWidget(
             map_header.indexOf(self.map_level_label) + 2,
             self.sector_map.mode_switch,
         )
-        # The same floating sector card now works on both map modes.
         self.sector_card = SectorInfoCard(self.sector_map.viewport())
         self.sector_card.close_requested.connect(self.close_sector_card)
         self.sector_card.details_requested.connect(self.open_card_entry_details)
@@ -2333,8 +2319,6 @@ class MainWindow(QMainWindow):
         content.setStretchFactor(1, 1)
         content.setSizes([350, 1060])
         main_layout.addWidget(content, 1)
-        # The simulator slider and COS changes use a shared grid, so both
-        # time axes have exactly the same horizontal width and resize together.
         timeline = QFrame()
         timeline.setObjectName("controls")
         timeline_layout = QGridLayout(timeline)
@@ -2342,9 +2326,6 @@ class MainWindow(QMainWindow):
         timeline_layout.setHorizontalSpacing(12)
         timeline_layout.setVerticalSpacing(5)
         timeline_layout.setColumnStretch(1, 1)
-        # Reserve the same small right-hand inset for both time axes. This
-        # prevents the 24:00 endpoint label from being clipped while keeping
-        # the slider and configuration markers exactly the same length.
         timeline_layout.setColumnMinimumWidth(2, 28)
         timeline_layout.setColumnStretch(2, 0)
 
@@ -2388,6 +2369,7 @@ class MainWindow(QMainWindow):
         timeline_layout.addWidget(self.configuration_timeline, 1, 1)
         main_layout.addWidget(timeline)
         return page
+    
     def _make_export_info_button(self, title: str, description: str) -> QPushButton:
         info = QPushButton("i")
         info.setObjectName("entryInfoButton")
@@ -2577,8 +2559,6 @@ class MainWindow(QMainWindow):
         entry_layout.setContentsMargins(18, 16, 18, 18)
         entry_layout.setSpacing(12)
 
-        # Compact summary on the left and the true sector footprint at right.
-        # A double-click on any table row opens Flight Inspector directly.
         entry_header = QHBoxLayout()
         entry_header.setSpacing(18)
         header_left = QVBoxLayout()
@@ -2729,6 +2709,7 @@ class MainWindow(QMainWindow):
             self.set_loading_state(False)
             self.load_progress_label.setText("Error while loading data")
             QMessageBox.critical(self, "Error loading data", str(error))
+    
     def update_overview(self, opening_scheme_file, invalid_capacities: list[dict]) -> None:
         centres = sorted({acc_name for acc_name, _ in self.airspace.configurations})
         self.centre_input.blockSignals(True)
@@ -2737,8 +2718,6 @@ class MainWindow(QMainWindow):
         self.centre_input.addItems(centres)
         self.centre_input.blockSignals(False)
 
-        # COS defines when sector configurations exist; SO6 only defines traffic.
-        # The calendar must cover the COS period, even without any trajectories.
         cos_dates = [record.date for record in opening_scheme_file.records]
         self.cos_dates_by_centre = {}
         for period in self.airspace.opening_periods:
@@ -2748,7 +2727,6 @@ class MainWindow(QMainWindow):
             if configuration is None or not configuration.sector_names:
                 continue
             days = self.cos_dates_by_centre.setdefault(period.acc_name, set())
-            # Opening periods may extend beyond midnight into the following day.
             day = period.start.date()
             while datetime.combine(day, datetime.min.time()) < period.end:
                 days.add(day)
@@ -2766,8 +2744,6 @@ class MainWindow(QMainWindow):
         self.date_input.blockSignals(True)
         self.date_input.setDateRange(first_qdate, last_qdate)
 
-        # A date with real SO6 traffic is kept as the initial date. The day
-        # field itself is not focused/selected automatically on page entry.
         segment_days = Counter()
         first_segment = None
         last_segment = None
@@ -2911,8 +2887,6 @@ class MainWindow(QMainWindow):
         self.entries_status.setText(f"{len(entries):,} total entries")
         self.entry_calculation_status.setText(f"{len(entries):,} entries")
 
-        # Never override the calendar, time, or sector that the user selected
-        # while the worker was running.
         self.refresh_entry_counts()
 
     def hide_completed_entry_progress(self) -> None:
@@ -2937,7 +2911,6 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Entry calculation", message)
 
     def show_entry_action_information(self, title: str, explanation: str) -> None:
-        """Compact, readable help dialog without QMessageBox's wide icon column."""
         dialog = QDialog(self)
         dialog.setObjectName("entryActionHelpDialog")
         dialog.setWindowTitle(title)
@@ -3085,12 +3058,6 @@ class MainWindow(QMainWindow):
         return start, start + timedelta(minutes=self.window_input.value())
 
     def has_so6_traffic(self, start: datetime, end: datetime) -> bool:
-        """Whether any actual SO6 segment overlaps [start, end).
-
-        Sorted starts and ends let each check run in logarithmic time, without
-        scanning flights on every slider movement. An entry is not required:
-        an aircraft can already be inside a sector when the window begins.
-        """
         if end <= start:
             return False
         begun = bisect_left(self.traffic_start_times, end)
@@ -3098,7 +3065,6 @@ class MainWindow(QMainWindow):
         return begun > finished
 
     def window_capacity(self, sector_name: str) -> float | None:
-        """Scale the CSV hourly capacity to the selected Window (in minutes)."""
         hourly_capacity = self.capacity_by_sector.get(sector_name)
         if hourly_capacity is None:
             return None
@@ -3125,23 +3091,18 @@ class MainWindow(QMainWindow):
             self.sector_table.setItem(
                 row, 1, centered_table_item("-" if count is None else str(count))
             )
-            # Update the displayed capacity whenever Window changes, even if
-            # there are no entries yet. Demand and map colours already use
-            # the same scaled capacity in EntryWindowIndex.demand_for_window.
+            
             capacity = self.window_capacity(item.text())
             self.sector_table.setItem(
                 row, 2, centered_table_item(format_capacity(capacity))
             )
-        # Lack of entries is not lack of sectors or even lack of SO6 traffic.
-        # Never erase active sector shapes simply because no flight entered
-        # during the current window: the empty-state notice explains the gap.
+        
         self.sector_map.set_sector_overlays_visible(True)
         self.update_overview_empty_message()
         self.update_sector_status_colors()
         self.update_selected_sector()
 
     def update_sector_status_colors(self) -> None:
-        """Synchronise sector-name text colours with the map status colours."""
         statuses: dict[str, str] = {}
         start, end = self.window_bounds()
 
@@ -3172,8 +3133,6 @@ class MainWindow(QMainWindow):
             if status is not None:
                 statuses[sector_name] = status
 
-            # Keep the table background neutral, but mirror the map status
-            # colour in the sector name: orange for warning, red for overloaded.
             selected = bool(
                 self.sector_table.item(row, 0)
                 and self.sector_table.item(row, 0).isSelected()
@@ -3187,8 +3146,6 @@ class MainWindow(QMainWindow):
                 if item is None:
                     continue
                 item.setBackground(QBrush(QColor("#ffffff")))
-                # Apply the sector status colour to every cell in the row.
-                # Selected rows are bold, while retaining their status colour.
                 item.setForeground(QBrush(QColor(text_color)))
                 font = item.font()
                 font.setBold(selected)
@@ -3304,7 +3261,6 @@ class MainWindow(QMainWindow):
         self.show_overview_page()
 
     def set_exact_time(self, minute: int) -> None:
-        """COS events may fall between Step ticks; retain their exact minute."""
         self._allow_exact_time = True
         try:
             if self.time_slider.value() == minute:
@@ -3334,8 +3290,6 @@ class MainWindow(QMainWindow):
             flight_level=flight_level,
         )
         self.configuration_timeline.set_changes(changes)
-        # Multiple centres may change at the same minute, but the timeline
-        # draws one marker per minute; count the markers rather than events.
         marker_count = len({change.minute for change in changes})
         self.config_marker_label.setText(
             f"Configuration changes · FL{flight_level} ({marker_count})"
@@ -3349,9 +3303,6 @@ class MainWindow(QMainWindow):
         )
 
     def eventFilter(self, watched, event) -> bool:
-        # The map may already be destroyed during Qt/Python shutdown.
-        # Compare against its cached Python viewport wrapper; do not call
-        # sector_map.viewport() on a deleted C++ object.
         if (
             watched is getattr(self, "_sector_map_viewport", None)
             and event.type() == QEvent.Type.Resize
@@ -3360,12 +3311,10 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def schedule_sector_card_position(self) -> None:
-        """Coalesce multiple map scroll/zoom/resize events into one reposition."""
         if hasattr(self, "sector_card") and not self.sector_card.isHidden():
             self._card_reposition_timer.start()
 
     def on_section_expanded_changed(self, expanded: bool) -> None:
-        """Put the card behind full-screen section, then restore it on return."""
         if not hasattr(self, "sector_card") or self.sector_card.isHidden():
             return
         if expanded:
@@ -3375,15 +3324,8 @@ class MainWindow(QMainWindow):
             self.schedule_sector_card_position()
 
     def position_sector_card(self) -> None:
-        """Dock the card over the basemap in the reserved, sector-free area.
-
-        The whole map is translated/scaled when the card opens. Moving this
-        card instead would again make it hard to select adjacent polygons.
-        """
         if self.sector_card.isHidden():
             return
-        # An expanded section must cover the floating card, including when a
-        # sector is clicked while the profile is already expanded.
         if self.sector_map.is_section_expanded():
             self.sector_card.lower()
             return
@@ -3392,23 +3334,12 @@ class MainWindow(QMainWindow):
         left, top = 0, 0
         width, height = viewport.width(), viewport.height()
         if self.sector_map.is_3d():
-            # The 3D widget includes a footer underneath its OpenGL canvas.
-            # Anchor the card to the actual canvas, not to that footer: this
-            # prevents the card from extending below the visible map area.
             canvas = self.sector_map.map_3d.canvas
             if canvas.isVisible():
                 origin = canvas.mapTo(viewport, QPoint(0, 0))
                 left, top = origin.x(), origin.y()
                 width, height = canvas.width(), canvas.height()
 
-        # Keep the card inside the map itself, with the same inset in 2D/3D.
-        # The card may have been temporarily height-limited on a previous view
-        # (for example in a shorter 3D canvas). Always restore its natural
-        # size when enough space is available; otherwise it can remain
-        # compressed and labels/values start to overlap.
-        # Never allow the card to extend over the vertical section, even
-        # when the splitter leaves the 3D canvas very short. The card's inner
-        # QScrollArea preserves the full content and adds a scrollbar.
         max_height = max(1, height - 2 * margin)
         preferred_height = self.sector_card.preferred_height()
         if max_height >= preferred_height:
@@ -3427,13 +3358,11 @@ class MainWindow(QMainWindow):
         self.sector_card.raise_()
 
     def close_sector_card(self) -> None:
-        """Restore the normal Fit after dismissing the sector summary."""
         self.sector_card.hide()
         self._card_focus_scene_pos = None
         self.sector_map.set_card_reserved_space(0)
 
     def update_sector_card(self) -> None:
-        """Refresh the same card as Window, time or selection changes."""
         name = self.current_sector_name
         if not name:
             self.close_sector_card()
@@ -3449,8 +3378,6 @@ class MainWindow(QMainWindow):
             day_start = datetime(selected_date.year(), selected_date.month(), selected_date.day())
             step = self.step_input.value()
             window_minutes = self.window_input.value()
-            # Each plotted point uses exactly the same rolling [time, time + Window)
-            # definition as the Entries metric; Step only controls sampling resolution.
             for minute in range(0, 1440, step):
                 point_start = day_start + timedelta(minutes=minute)
                 point_end = point_start + timedelta(minutes=window_minutes)
@@ -3484,13 +3411,10 @@ class MainWindow(QMainWindow):
         if self.current_sector_name != sector_name:
             return
         self.update_sector_card()
-        # Remove any height limit left by a shorter map/section viewport.
         self.sector_card.setMaximumHeight(16777215)
         self.sector_card.adjustSize()
         self.sector_card.show()
         self.position_sector_card()
-        # Refit every sector into the space left of the card. Tiles move with
-        # the polygons, while the uncovered space on the right stays a map.
         self.sector_map.set_card_reserved_space(self.sector_card.width() + 36)
 
     def open_card_entry_details(self) -> None:
@@ -3510,8 +3434,8 @@ class MainWindow(QMainWindow):
                 self.sector_table.selectRow(row)
                 self.sector_table.scrollToItem(item)
                 return
+
     def _active_sectors_any_level(self) -> list:
-        """Active sectors at all flight levels, used as 3D context volumes."""
         if self.airspace is None:
             return []
         centre = self.centre_input.currentText()
@@ -3528,8 +3452,8 @@ class MainWindow(QMainWindow):
             minutes // 60,
             minutes % 60,
         )
+
     def map_reference_sectors(self, moment: datetime, acc_name: str | None, flight_level: int):
-        """Use sectors from the nearest opening period for an initially empty map."""
         if self.airspace is None:
             return []
         periods = [
@@ -3561,7 +3485,6 @@ class MainWindow(QMainWindow):
         return []
 
     def update_overview_empty_message(self) -> None:
-        """Explain an empty map without confusing SO6 traffic with entries."""
         if self.airspace is None:
             return
         moment = self.selected_datetime()
@@ -3596,7 +3519,6 @@ class MainWindow(QMainWindow):
     def refresh_active_sectors(self, *args) -> None:
         if self.airspace is None:
             return
-        # Keep an open card attached to its sector while the timeline changes.
         pinned_sector = (
             self.current_sector_name
             if not self.sector_card.isHidden() else None
@@ -3641,8 +3563,6 @@ class MainWindow(QMainWindow):
         if not visible_sectors and self.sector_map.map_rect.isEmpty():
             reference_sectors = self.map_reference_sectors(moment, acc_name, flight_level)
 
-        # Show a date-level notice only when the COS contains no opening
-        # records at all for the selected date (and selected centre, if any).
         selected_day = moment.date()
         if acc_name is None:
             has_cos_records_for_day = any(
@@ -3658,8 +3578,6 @@ class MainWindow(QMainWindow):
         self.map_level_label.setText(f"FL{flight_level}")
         self.refresh_entry_counts()
         self._refreshing_sectors = False
-        # The old click position is not meaningful after changing the active
-        # sector configuration or flight level; use the new sector label.
         self._card_focus_scene_pos = None
         if pinned_sector and any(sector.name == pinned_sector for sector in visible_sectors):
             self.select_sector_from_map(pinned_sector)
@@ -3694,6 +3612,7 @@ class MainWindow(QMainWindow):
                     f"configuration {configuration.name} · "
                     f"{len(self.trajectories)} trajectories"
                 )
+
     def update_timeline_step(self, step: int) -> None:
         self.time_slider.setSingleStep(step)
         self.time_slider.setPageStep(step)
@@ -3704,8 +3623,8 @@ class MainWindow(QMainWindow):
             self.time_slider.setValue(snapped)
         else:
             self.update_time(current)
+
     def toggle_playback(self) -> None:
-        """Play or pause the selected day's timeline using the current Step."""
         if self.playback_timer.isActive():
             self.stop_playback()
             return
@@ -3727,12 +3646,10 @@ class MainWindow(QMainWindow):
             self.sector_map.set_playback(0)
 
     def advance_playback(self) -> None:
-        """Advance one time step and refresh map and entry counts via the slider."""
         step = self.step_input.value()
         current = self.time_slider.value()
         last_time = (self.time_slider.maximum() // step) * step
         if current >= last_time:
-            # Loop over the same selected day without pausing or changing date.
             self.time_slider.setValue(0)
         else:
             self.time_slider.setValue(min(current + step, last_time))
@@ -3742,6 +3659,7 @@ class MainWindow(QMainWindow):
         value = self.time_slider.value() + direction * step
         value = max(0, min(24 * 60 - 1, value))
         self.time_slider.setValue(value)
+
     def update_time(self, minutes: int) -> None:
         step = self.step_input.value()
         snapped = round(minutes / step) * step
@@ -3755,13 +3673,12 @@ class MainWindow(QMainWindow):
         mins = minutes % 60
         self.time_label.setText(f"{hours:02d}:{mins:02d}")
         self.refresh_active_sectors()
+
     def closeEvent(self, event) -> None:
         if getattr(self, "_close_in_progress", False):
             super().closeEvent(event)
             return
         self._close_in_progress = True
-        # Stop asynchronous work while the native window still owns the GL
-        # context. Delete OpenGL widgets only after the close event returns.
         self.stop_playback()
         self.entry_delay_timer.stop()
         self._card_reposition_timer.stop()
@@ -3776,7 +3693,6 @@ class MainWindow(QMainWindow):
             self._close_in_progress = False
 
     def _finish_shutdown_after_close(self) -> None:
-        """Release OpenGL widgets after Qt has hidden the native window."""
         try:
             if hasattr(self, "sector_map"):
                 self.sector_map.dispose_after_close()
@@ -3786,25 +3702,11 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, app.quit)
 
     def _apply_windows_arrow_compatibility(self) -> None:
-        """Use Qt's Fusion subcontrols so combo/spin arrows render on Windows.
-
-        macOS' native style draws these controls differently.  The custom
-        stylesheet changes their geometry, and on some Windows styles this
-        can leave the arrow subcontrols without a visible native indicator.
-        Fusion provides consistent, platform-independent arrows.
-        """
-        # Give each widget its own style instance. Qt takes ownership of a
-        # style passed to setStyle(), so sharing one instance can cause it to
-        # be deleted when another widget replaces or destroys its style.
-        # Keep combo/date arrows on Fusion's standard rendering, and paint
-        # only spin-box arrows ourselves.
         for widget in self.findChildren(QComboBox):
             style = QStyleFactory.create("Fusion")
             if style is not None:
                 widget.setStyle(style)
 
-        # Keep the date field's display format, but show the popup calendar
-        # (month names and weekday names) in English.
         english_locale = QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
         for widget in self.findChildren(QDateEdit):
             style = QStyleFactory.create("Fusion")
@@ -3820,23 +3722,14 @@ class MainWindow(QMainWindow):
             if base_style is not None:
                 widget.setStyle(TriangleArrowStyle(base_style))
 
-            # Hide the caret for all five Overview controls even during
-            # manual typing. A per-editor style avoids changing spin arrows,
-            # the text's padding, or the application's other line edits.
             if isinstance(widget, CleanSpinBox):
                 editor = widget.lineEdit()
                 if editor is not None:
-                    # QProxyStyle takes ownership of its base. Create a fresh
-                    # style using the current style's name, rather than
-                    # adopting editor.style() (which may be shared/owned by Qt).
-                    # The QLineEdit remains editable with a hidden caret.
                     caret_style = NoCaretLineEditStyle(editor.style().name())
                     caret_style.setParent(editor)
                     editor.setStyle(caret_style)
                 continue
 
-            # When the up/down buttons are used, Windows may leave the number
-            # highlighted. Clear that highlight after Qt finishes the step.
             def clear_value_selection(_value, spinbox=widget):
                 def clear():
                     line_edit = spinbox.lineEdit()

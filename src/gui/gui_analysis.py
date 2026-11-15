@@ -1,4 +1,3 @@
-"""Optional investigation dialogs and COS change marker for the PySide6 GUI."""
 from __future__ import annotations
 
 from src.gui import styles
@@ -19,9 +18,15 @@ from src.services.analysis_features import (
     position_at,
 )
 
-
+# ==============================================================================================
+# Class: ConfigurationTimeline
+# Description: Clickable true-time COS events, aligned to the simulation slider width.
+#
+# Attributes:
+#   by_minute               : Data used by the class.
+# ==============================================================================================
 class ConfigurationTimeline(QWidget):
-    """Clickable true-time COS events, aligned to the simulation slider width."""
+
     change_clicked = Signal(int)
     _EDGE_PAD = 1
 
@@ -97,9 +102,11 @@ class ConfigurationTimeline(QWidget):
                 return
         super().mousePressEvent(event)
 
-
+# ==============================================================================================
+# Class: HotspotForegroundDelegate
+# Description: Preserve each cell's foreground colour while a row is selected.
+# ==============================================================================================
 class HotspotForegroundDelegate(QStyledItemDelegate):
-    """Preserve each cell's foreground colour while a row is selected."""
 
     def paint(self, painter, option, index) -> None:
         styled_option = QStyleOptionViewItem(option)
@@ -107,8 +114,6 @@ class HotspotForegroundDelegate(QStyledItemDelegate):
 
         foreground = index.data(Qt.ItemDataRole.ForegroundRole)
         if foreground is not None:
-            # Qt uses HighlightedText for selected cells. Explicitly provide
-            # the cell's own foreground brush for that state as well.
             styled_option.palette.setBrush(
                 styled_option.palette.ColorRole.Text, foreground
             )
@@ -118,17 +123,17 @@ class HotspotForegroundDelegate(QStyledItemDelegate):
 
         super().paint(painter, styled_option, index)
 
-
+# ==============================================================================================
+# Class: HotspotExplorerDialog
+# Description: Self-contained light theme with readable selected rows on macOS Dark Mode.
+#
+# Attributes:
+#   hotspots                : Data used by the class.
+#   table                   : Data used by the class.
+# ==============================================================================================
 class HotspotExplorerDialog(QDialog):
-    """Self-contained light theme with readable selected rows on macOS Dark Mode.
-
-    The main GUI uses dark text. A native macOS child dialog can otherwise
-    inherit the system dark surface while its table selection uses white text
-    on a pale highlight. Explicit palette and QSS keep every state legible.
-    """
 
     hotspot_selected = Signal(str, object)
-
 
     def __init__(self, hotspots: list[Hotspot], parent=None):
         super().__init__(parent)
@@ -162,8 +167,7 @@ class HotspotExplorerDialog(QDialog):
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        # Keep row selection, but suppress the focused/current-cell indicator so
-        # the clicked cell is not visually distinguished from the rest of the row.
+        
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -173,8 +177,6 @@ class HotspotExplorerDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # Force readable selected-row text even when macOS is in Dark Mode.
-        # QSS handles regular drawing; these roles also cover native selection.
         from PySide6.QtGui import QPalette
         palette = self.table.palette()
         for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
@@ -202,10 +204,8 @@ class HotspotExplorerDialog(QDialog):
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
-                # Keep the original font so selection can add/remove bold
-                # without changing the cell's colour or existing emphasis.
+                
                 item.setData(Qt.ItemDataRole.UserRole, item.font())
-                # Preserve each cell's foreground explicitly across selection.
                 item.setData(Qt.ItemDataRole.UserRole + 1, item.foreground())
                 self.table.setItem(row, col, item)
 
@@ -240,8 +240,6 @@ class HotspotExplorerDialog(QDialog):
                 if original_font is None:
                     continue
                 font = QFont(original_font)
-                # Selected cells are bold; unselected cells return to their
-                # original weight, including the already-bold red percentages.
                 font.setBold(row == selected_row or original_font.bold())
                 item.setFont(font)
                 original_foreground = item.data(Qt.ItemDataRole.UserRole + 1)
@@ -255,16 +253,15 @@ class HotspotExplorerDialog(QDialog):
         self.hotspot_selected.emit(hotspot.sector, hotspot.start)
         self.accept()
 
-
+# ==============================================================================================
+# Class: FlightInspectorDialog
+# Description: Readable flight details and map in both light and dark macOS themes.
+#
+# Attributes:
+#   map                     : Data used by the class.
+# ==============================================================================================
 class FlightInspectorDialog(QDialog):
-    """Readable flight details and map in both light and dark macOS themes.
-
-    Deliberately styled as a self-contained light surface: the main window's
-    stylesheet specifies dark text, while a native macOS QDialog can otherwise
-    retain a dark native background in Dark Mode.
-    """
-
-
+    
     @staticmethod
     def _label(text: str, object_name: str) -> QLabel:
         label = QLabel(text)
@@ -290,7 +287,6 @@ class FlightInspectorDialog(QDialog):
 
     @classmethod
     def _flight_sector_stat(cls, flight_id: str, sector_name: str) -> QFrame:
-        """Two inline label/value pairs in a single card."""
         card = QFrame()
         card.setObjectName("inspectorStat")
         body = QVBoxLayout(card)
@@ -330,8 +326,6 @@ class FlightInspectorDialog(QDialog):
     ):
         super().__init__(parent)
         self.setObjectName("flightInspectorDialog")
-        # Use the SO6 call sign as the readable flight ID. Keep the numeric
-        # flight_identifier unchanged for all trajectory and entry lookups.
         flight_id = str(entry.call_sign or "").strip()
         if not flight_id or flight_id in {"-", "?", "N/A"}:
             flight_id = next(
@@ -358,8 +352,6 @@ class FlightInspectorDialog(QDialog):
         duration_label = (f"{hours}h {minutes:02d}m {seconds:02d}s" if hours
                           else f"{minutes}m {seconds:02d}s")
 
-        # SO6 positions remain necessary to render the proper sector projection,
-        # although flight levels are no longer displayed as a separate card.
         in_pos = position_at(trajectory, entry.entry_time)
         out_pos = position_at(trajectory, entry.exit_time)
 

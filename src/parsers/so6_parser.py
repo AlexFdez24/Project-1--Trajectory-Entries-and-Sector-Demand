@@ -42,7 +42,7 @@ def _parse_date(value: str) -> date:
         int(value[4:6]),
     )
 
-# ===========================================================================================
+# ==============================================================================================
 # Function: _iter_so6_segments
 # Description: Reads an SO6 flight data file (Trajectories), parsing 20-field records into 
 #              TrajectorySegment instances with internal string caching.
@@ -52,7 +52,7 @@ def _parse_date(value: str) -> date:
 #
 # Outputs:
 #   Iterator  : Generator yielding parsed trajectory segments [Iterator[TrajectorySegment]].
-# ===========================================================================================
+# ==============================================================================================
 def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
     file_path = Path(file_path)
 
@@ -128,7 +128,7 @@ def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
                     f"Invalid SO6 data at line {line_number}: {line.rstrip()}"
                 ) from error
 
-# =================================================================================
+# ==============================================================================================
 # Function: parse_so6_segments
 # Description: Reads an SO6 file (Trajectories) and returns a complete list of all 
 #              individual trajectory segments across all flights.
@@ -138,7 +138,7 @@ def _iter_so6_segments(file_path: str | Path) -> Iterator[TrajectorySegment]:
 #
 # Outputs:
 #   list      : List of parsed trajectory segments [list[TrajectorySegment]].
-# =================================================================================
+# ==============================================================================================
 def parse_so6_segments(file_path: str | Path) -> list[TrajectorySegment]:
     return list(_iter_so6_segments(file_path))
 

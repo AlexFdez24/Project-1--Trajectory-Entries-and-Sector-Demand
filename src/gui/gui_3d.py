@@ -80,9 +80,12 @@ from src.services.scene_3d import (
     stack_layers,
 )
 
+# ==============================================================================================
+# Class: OptionsTriangleArrowStyle
+# Description: Draw compact spin-box arrows consistently on Windows and macOS.
+# ==============================================================================================
 class OptionsTriangleArrowStyle(QProxyStyle):
-    """Draw compact spin-box arrows consistently on Windows and macOS."""
-
+    
     def drawPrimitive(self, element, option, painter, widget=None):
         up_elements = {
             QStyle.PrimitiveElement.PE_IndicatorSpinUp,
@@ -117,19 +120,23 @@ class OptionsTriangleArrowStyle(QProxyStyle):
         painter.drawPolygon(points)
         painter.restore()
 
-
+# ==============================================================================================
+# Class: OptionsNoCaretLineEditStyle
+# Description: Hide the text insertion caret while keeping QLineEdit fully editable.
+# ==============================================================================================
 class OptionsNoCaretLineEditStyle(QProxyStyle):
-    """Hide the text insertion caret while keeping QLineEdit fully editable."""
-
+    
     def pixelMetric(self, metric, option=None, widget=None):
         if metric == QStyle.PixelMetric.PM_TextCursorWidth:
             return 0
         return super().pixelMetric(metric, option, widget)
 
-
+# ==============================================================================================
+# Class: OptionsNoCaretLineEdit
+# Description: Editable line edit that suppresses the caret without painting over text.
+# ==============================================================================================
 class OptionsNoCaretLineEdit(QLineEdit):
-    """Editable line edit that suppresses the caret without painting over text."""
-
+    
     def paintEvent(self, event) -> None:
         was_read_only = self.isReadOnly()
         if not was_read_only:
@@ -140,10 +147,12 @@ class OptionsNoCaretLineEdit(QLineEdit):
             if not was_read_only:
                 self.setReadOnly(False)
 
-
+# ==============================================================================================
+# Class: OptionsSpinBox
+# Description: 3D options selector with the same post-step selection fix as the header.
+# ==============================================================================================
 class OptionsSpinBox(QSpinBox):
-    """3D options selector with the same post-step selection fix as the header."""
-
+    
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLineEdit(OptionsNoCaretLineEdit(self))
@@ -152,8 +161,7 @@ class OptionsSpinBox(QSpinBox):
             self.setStyle(OptionsTriangleArrowStyle(base_style))
         editor = self.lineEdit()
         if editor is not None:
-            # QProxyStyle takes ownership of its base. Create a fresh
-            # style to avoid reparenting QApplication's/widget's live style.
+            
             caret_style = OptionsNoCaretLineEditStyle(editor.style().name())
             caret_style.setParent(editor)
             editor.setStyle(caret_style)
@@ -166,7 +174,6 @@ class OptionsSpinBox(QSpinBox):
     def stepBy(self, steps: int) -> None:
         super().stepBy(steps)
         self._clear_arrow_focus()
-        # Windows may reselect the value after the native arrow click completes.
         QTimer.singleShot(0, self._clear_arrow_focus)
 
     def _clear_arrow_focus(self) -> None:
@@ -174,15 +181,12 @@ class OptionsSpinBox(QSpinBox):
         if editor is not None:
             editor.deselect()
 
-
+# ==============================================================================================
+# Class: LightOptionsCheckBox
+# Description: Keep the menu's checkbox indicators legible in dark OS themes.
+# ==============================================================================================
 class LightOptionsCheckBox(QCheckBox):
-    """Keep the menu's checkbox indicators legible in dark OS themes.
-
-    macOS may retain a dark native indicator when just the surrounding menu
-    palette is forced light. Paint the indicator ourselves while leaving Qt in
-    charge of the label, focus, tooltips and check/toggle behavior.
-    """
-
+    
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         option = QStyleOptionButton()
@@ -215,8 +219,7 @@ class LightOptionsCheckBox(QCheckBox):
             painter.drawPath(tick)
         painter.end()
 
-
-# ===============================================================================================
+# ==============================================================================================
 # Module: gui_3d
 # Description: Interactive 3D view of the active sectors, drawn with OpenGL through pyqtgraph.
 #              The volumes (airblock + flight level band) of each sector are merged into a stack
@@ -225,10 +228,8 @@ class LightOptionsCheckBox(QCheckBox):
 #              The view also shows the selected flight level as a plane, the map tiles on the
 #              ground, the traffic at the selected time and the trajectories of the flights that
 #              enter the selected sector in the current window (entry / exit points included).
-# ===============================================================================================
+# ==============================================================================================
 
-# Item draw order (pyqtgraph draws lower depth values first). The traffic goes after the
-# translucent volumes so the flights inside a sector are not tinted away by it.
 GROUND_DEPTH = -30
 OUTLINE_DEPTH = 0
 VOLUME_DEPTH = 20
@@ -236,8 +237,6 @@ LEVEL_PLANE_DEPTH = 25
 TRAFFIC_DEPTH = 30
 LABEL_DEPTH = 100
 
-# The ground is drawn first and without depth test: everything else is above it,
-# so no z-fighting between the tiles, the ground and the footprints drawn on it.
 GROUND_OPTIONS = {
     GL.GL_DEPTH_TEST: False,
     GL.GL_BLEND: True,
@@ -245,7 +244,7 @@ GROUND_OPTIONS = {
     "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
     "glDepthMask": (GL.GL_TRUE,),
 }
-# Lines and points hide each other properly and stay visible through the volumes.
+
 SOLID_OPTIONS = {
     GL.GL_DEPTH_TEST: True,
     GL.GL_BLEND: True,
@@ -253,8 +252,7 @@ SOLID_OPTIONS = {
     "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
     "glDepthMask": (GL.GL_TRUE,),
 }
-# Translucent volumes are depth tested but do not write depth, so overlapping
-# volumes blend instead of hiding each other depending on the draw order.
+
 TRANSLUCENT_OPTIONS = {
     GL.GL_DEPTH_TEST: True,
     GL.GL_BLEND: True,
@@ -264,67 +262,105 @@ TRANSLUCENT_OPTIONS = {
 }
 
 TILE_SIZE = 256
-TILE_MAX_ZOOM = 16  # Sharper tiles when the camera is close to the ground.
+TILE_MAX_ZOOM = 16
 TILE_MAX_PIXELS = 3072
 WIDE_TILE_MAX_PIXELS = 2048
-# Limit concurrent map area per request to avoid excessive public tile downloads.
+
 TILE_MAX_TILES = 48
 WIDE_TILE_MAX_TILES = 25
 
-# Upper limits of FL999 mean "unlimited": draw them up to FL660, the highest real limit.
 UNLIMITED_LEVEL = 999
 DISPLAY_CEILING = 660
 
 DEFAULT_VERTICAL_SCALE = 10
-# Detailed tiles cover the sectors plus GROUND_MARGIN; below them a wide, coarser layer
-# (WIDE_GROUND_MARGIN times the sector area on each side) shows the surroundings like the 2D map.
+
 GROUND_MARGIN = 0.18
 WIDE_GROUND_MARGIN = 3.5
 MAX_GROUND_LATITUDE = 80.0
 TRAFFIC_LEAD = timedelta(minutes=8)
-# Playback: between two time steps the aircraft glide to their new position instead of jumping.
-# Steps longer than MAX_ANIMATED_STEP (or backwards, e.g. the loop back to 00:00) still jump.
+
 ANIMATION_FRAME_MS = 33
-ANIMATION_FILL = 0.92  # part of the playback interval used by the movement
+ANIMATION_FILL = 0.92
 MAX_ANIMATED_STEP = timedelta(minutes=30)
 TRAIL_SECONDS = 180.0
 SCENE_HINT = "Left-drag rotate · Right-drag pan · Wheel zoom · Click a sector to select it"
-# Zoom bounds relative to the distance of the automatic Fit camera.  In particular,
-# do not let wheel/trackpad zoom-out shrink the sectors into a distant sliver.
-MIN_ZOOM_DISTANCE_FACTOR = 0.12   # closest view: ~8x the Fit magnification
-MAX_ZOOM_DISTANCE_FACTOR = 1.65   # farthest view: 1.65x the Fit distance
 
+MIN_ZOOM_DISTANCE_FACTOR = 0.12
+MAX_ZOOM_DISTANCE_FACTOR = 1.65
 
-
-
+# ==============================================================================================
+# Function: display_top
+# Description: Upper level used for drawing: unlimited tops are cut at DISPLAY_CEILING.
+#
+# Inputs:
+#   bottom_level          : Input value [float].
+#   top_level             : Input value [float].
+#
+# Outputs:
+#   return                : float.
+# ==============================================================================================
 def display_top(bottom_level: float, top_level: float) -> float:
-    """Upper level used for drawing: unlimited tops are cut at DISPLAY_CEILING."""
     if top_level < UNLIMITED_LEVEL:
         return top_level
     return max(DISPLAY_CEILING, bottom_level + 20)
 
-
+# ==============================================================================================
+# Function: level_text
+# Description: Performs the level text operation.
+#
+# Inputs:
+#   level                 : Input value [float].
+#
+# Outputs:
+#   return                : str.
+# ==============================================================================================
 def level_text(level: float) -> str:
     return "UNL" if level >= UNLIMITED_LEVEL else f"FL{level:.0f}"
 
-
+# ==============================================================================================
+# Function: view_projection
+# Description: Projection x view matrix of a GLViewWidget (pyqtgraph 0.13 and 0.14 signatures).
+#
+# Inputs:
+#   view                  : Input value [unspecified].
+#
+# Outputs:
+#   return                : QMatrix4x4.
+# ==============================================================================================
 def view_projection(view) -> QMatrix4x4:
-    """Projection x view matrix of a GLViewWidget (pyqtgraph 0.13 and 0.14 signatures)."""
     viewport = view.getViewport()
     try:
         projection = view.projectionMatrix(viewport, viewport)
-    except TypeError:  # pyqtgraph < 0.14: projectionMatrix(region=None)
+    except TypeError:
         projection = view.projectionMatrix(viewport)
     return projection * view.viewMatrix()
 
-
+# ==============================================================================================
+# Function: _rgba
+# Description: Performs the rgba operation.
+#
+# Inputs:
+#   color                 : Input value [str].
+#   alpha                 : Input value [float].
+#
+# Outputs:
+#   return                : tuple[float, float, float, float].
+# ==============================================================================================
 def _rgba(color: str, alpha: float = 1.0) -> tuple[float, float, float, float]:
     qcolor = QColor(color)
     return qcolor.redF(), qcolor.greenF(), qcolor.blueF(), alpha
 
-
+# ==============================================================================================
+# Function: _pairs
+# Description: Consecutive points of a polyline as GL "lines" pairs.
+#
+# Inputs:
+#   points                : Input value [np.ndarray].
+#
+# Outputs:
+#   return                : np.ndarray.
+# ==============================================================================================
 def _pairs(points: np.ndarray) -> np.ndarray:
-    """Consecutive points of a polyline as GL "lines" pairs."""
     if len(points) < 2:
         return np.zeros((0, 3), dtype=np.float32)
     pairs = np.empty((2 * (len(points) - 1), 3), dtype=np.float32)
@@ -332,16 +368,35 @@ def _pairs(points: np.ndarray) -> np.ndarray:
     pairs[1::2] = points[1:]
     return pairs
 
-
+# ==============================================================================================
+# Function: _set_lines
+# Description: GLLinePlotItem cannot draw an empty array; hide the item instead.
+#
+# Inputs:
+#   item                  : Input value [unspecified].
+#   pairs                 : Input value [np.ndarray].
+#
+# Outputs:
+#   return                : None.
+# ==============================================================================================
 def _set_lines(item, pairs: np.ndarray, **kwargs) -> None:
-    """GLLinePlotItem cannot draw an empty array; hide the item instead."""
     if len(pairs) == 0:
         item.setVisible(False)
         return
     item.setData(pos=pairs, **kwargs)
     item.setVisible(True)
 
-
+# ==============================================================================================
+# Function: _set_points
+# Description: Performs the set points operation.
+#
+# Inputs:
+#   item                  : Input value [unspecified].
+#   points                : Input value [np.ndarray].
+#
+# Outputs:
+#   return                : None.
+# ==============================================================================================
 def _set_points(item, points: np.ndarray, **kwargs) -> None:
     if len(points) == 0:
         item.setVisible(False)
@@ -349,12 +404,11 @@ def _set_points(item, points: np.ndarray, **kwargs) -> None:
     item.setData(pos=points, **kwargs)
     item.setVisible(True)
 
-
-# ==================================================================================================
+# ==============================================================================================
 # Class: _SectorGeometry
 # Description: Everything the view needs to draw and pick one sector, built once per sector and
 #              cached (the opening scheme only reorganises the same sectors through the day).
-# ==================================================================================================
+# ==============================================================================================
 @dataclass
 class _SectorGeometry:
     volumes: tuple
@@ -379,7 +433,16 @@ class _SectorGeometry:
                 return layer.footprint
         return None
 
-
+# ==============================================================================================
+# Class: _SectorItems
+# Description: Defines the sector items and groups its related data and behaviour.
+#
+# Attributes:
+#   geometry                : Data used by the class.
+#   mesh_item               : Data used by the class.
+#   edge_item               : Data used by the class.
+#   style                   : Data used by the class.
+# ==============================================================================================
 @dataclass
 class _SectorItems:
     geometry: _SectorGeometry
@@ -387,7 +450,20 @@ class _SectorItems:
     edge_item: object
     style: _Style | None = None
 
-
+# ==============================================================================================
+# Class: _Label
+# Description: Defines the label and groups its related data and behaviour.
+#
+# Attributes:
+#   position                : Data used by the class.
+#   text                    : Data used by the class.
+#   color                   : Data used by the class.
+#   priority                : Data used by the class.
+#   bold                    : Data used by the class.
+#   border                  : Data used by the class.
+#   pinned                  : Data used by the class.
+#   fill                    : Data used by the class.
+# ==============================================================================================
 @dataclass
 class _Label:
     position: tuple[float, float, float]
@@ -396,16 +472,16 @@ class _Label:
     priority: float
     bold: bool = False
     border: str | None = None
-    pinned: bool = False  # kept inside the view instead of hidden when off-screen
-    fill: str | None = None  # box colour (white when None)
+    pinned: bool = False
+    fill: str | None = None
 
-
-# =============================================================================================
+# ==============================================================================================
 # Class: _LabelLayer
 # Description: Draws the sector labels (and the flight level tag) as small boxes with QPainter
 #              on top of the 3D scene, skipping labels that would overlap a more important one.
-# =============================================================================================
+# ==============================================================================================
 class _LabelLayer(GLGraphicsItem):
+
     def __init__(self) -> None:
         super().__init__()
         self.labels: list[_Label] = []
@@ -464,21 +540,19 @@ class _LabelLayer(GLGraphicsItem):
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label.text)
         painter.end()
 
-
-# ============================================================================================
+# ==============================================================================================
 # Class: _SceneCanvas
 # Description: GLViewWidget with click/hover signals, right-button panning and ray casting.
-# ============================================================================================
+# ==============================================================================================
 class _SceneCanvas(gl.GLViewWidget):
     clicked = Signal(QPointF)
     hovered = Signal(QPointF)
     left = Signal()
-    camera_changed = Signal()  # Zoom/pan/rotation: request sharper tiles after a debounce.
-    viewport_resized = Signal()  # The sector card must follow the visible canvas, not the stack.
+    camera_changed = Signal()
+    viewport_resized = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # Euler navigation keeps 'up' tied to the map rather than allowing roll.
         self.opts["rotationMethod"] = "euler"
         self.setMouseTracking(True)
         self.setBackgroundColor(QColor(BACKGROUND_COLOR))
@@ -503,7 +577,6 @@ class _SceneCanvas(gl.GLViewWidget):
         self.viewport_resized.emit()
 
     def set_zoom_reference(self, fit_distance: float) -> None:
-        """Set allowed zoom range from the current Fit (may change with sector area)."""
         if not np.isfinite(fit_distance) or fit_distance <= 0:
             return
         self.zoom_limits = (
@@ -519,14 +592,12 @@ class _SceneCanvas(gl.GLViewWidget):
         return max(minimum, min(maximum, distance))
 
     def _clamp_zoom(self) -> None:
-        """Correct a camera distance outside the Fit-relative zoom range."""
         previous = float(self.opts["distance"])
         clamped = self.limited_distance(previous)
         if clamped != previous:
             self.setCameraPosition(distance=clamped)
 
     def zoom_by_factor(self, factor: float) -> None:
-        """One bounded zoom operation shared by mouse, trackpad and toolbar."""
         if not np.isfinite(factor) or factor <= 0:
             return
         current = float(self.opts["distance"])
@@ -536,15 +607,6 @@ class _SceneCanvas(gl.GLViewWidget):
             self.camera_changed.emit()
 
     def wheelEvent(self, event) -> None:
-        """Constrain every mouse/trackpad scroll to the same distance bounds.
-
-        GLViewWidget's default Ctrl+wheel changes *fov*, not camera distance;
-        the toolbar cannot undo that change and the old distance clamp misses
-        it. Handle all wheel events ourselves, keeping fov unchanged.
-        """
-        # A physical mouse normally reports 120 angle units per notch; a
-        # macOS trackpad can supply only a few *pixels* per event. Applying
-        # the same tiny per-unit factor to both made the trackpad appear inert.
         pixels = event.pixelDelta()
         angles = event.angleDelta()
         device = event.device()
@@ -552,27 +614,19 @@ class _SceneCanvas(gl.GLViewWidget):
             device is not None
             and device.type() == QInputDevice.DeviceType.TouchPad
         )
-        # On both Windows and macOS, a physical mouse wheel is measured by
-        # angleDelta (120 units/notch); using macOS' optional pixelDelta for
-        # that same event previously changed its sensitivity dramatically.
         if is_trackpad and (pixels.y() or pixels.x()):
             steps = float(pixels.y() or pixels.x()) / 24.0
         elif angles.y() or angles.x():
             steps = float(angles.y() or angles.x()) / 120.0
         else:
-            # Qt can supply a pixel-only wheel/gesture on either OS.
             steps = float(pixels.y() or pixels.x()) / 24.0
         if steps:
-            # Identical 18%-per-step zoom used by the +/- toolbar buttons.
             self.zoom_by_factor(1.18 ** (-steps))
         event.accept()
 
     def event(self, event) -> bool:
-        """Apply the same limits to native macOS pinch-to-zoom gestures."""
         if (event.type() == QEvent.Type.NativeGesture
                 and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture):
-            # Qt reports an incremental change in magnification, e.g. +0.03.
-            # Greater magnification means a *smaller* camera distance.
             scale = max(0.05, 1.0 + float(event.value()))
             self.zoom_by_factor(1.0 / scale)
             event.accept()
@@ -580,23 +634,14 @@ class _SceneCanvas(gl.GLViewWidget):
         return super().event(event)
 
     def orbit(self, azim: float, elev: float) -> None:
-        """Orbit freely through 360° horizontally, keeping the camera above ground.
-
-        Elevation can reach 0° (an eye-level, horizontal view of the sector)
-        and 90° (top-down). Avoid negative elevation so dragging cannot flip
-        the view upside down. Azimuth has no stop in either direction.
-        """
         current_elev = float(self.opts["elevation"])
         allowed_elev = max(-current_elev, min(90.0 - current_elev, elev))
         if azim or allowed_elev:
             super().orbit(azim, allowed_elev)
-            # Keep angles bounded numerically after repeated full rotations,
-            # without introducing a discontinuity in the rendered orientation.
             self.opts["azimuth"] = float(self.opts["azimuth"]) % 360.0
             self.camera_changed.emit()
 
     def paintGL(self) -> None:
-        # Translucent items switch depth writes off; restore it so the frame clear works.
         GL.glDepthMask(GL.GL_TRUE)
         super().paintGL()
 
@@ -633,7 +678,6 @@ class _SceneCanvas(gl.GLViewWidget):
         super().leaveEvent(event)
 
     def ray(self, position: QPointF) -> tuple[np.ndarray, np.ndarray]:
-        """Origin and direction (world coordinates) of the ray under a widget position."""
         inverse, _ = view_projection(self).inverted()
         x = 2.0 * position.x() / max(1, self.width()) - 1.0
         y = 1.0 - 2.0 * position.y() / max(1, self.height())
@@ -643,12 +687,11 @@ class _SceneCanvas(gl.GLViewWidget):
             points.append(np.array([point.x(), point.y(), point.z()]) / point.w())
         return points[0], points[1] - points[0]
 
-
-# ==================================================================================================
+# ==============================================================================================
 # Class: _TerrainTiles
 # Description: Downloads OpenStreetMap tiles as the 2D map and stitches the ones covering
 #              the scene into a single image, used as the texture of the ground.
-# ==================================================================================================
+# ==============================================================================================
 class _TerrainTiles(QObject):
     changed = Signal()
 
@@ -666,14 +709,13 @@ class _TerrainTiles(QObject):
         self.area: tuple[int, int, int, int, int] | None = None
         self.image: QImage | None = None
         self.tiles_drawn = 0
-        self.version = 0  # changes whenever the stitched image changes
+        self.version = 0
         self._notify = QTimer(self)
         self._notify.setSingleShot(True)
         self._notify.setInterval(250)
         self._notify.timeout.connect(self.changed.emit)
 
     def mercator_bounds(self) -> tuple[float, float, float, float] | None:
-        """(left, top, right, bottom) of the stitched image in normalised Mercator."""
         if self.area is None:
             return None
         zoom, x0, y0, x1, y1 = self.area
@@ -681,7 +723,6 @@ class _TerrainTiles(QObject):
         return x0 / tiles, y0 / tiles, (x1 + 1) / tiles, (y1 + 1) / tiles
 
     def request(self, left: float, top: float, right: float, bottom: float) -> None:
-        """Covers the normalised Mercator rectangle with the most detailed zoom that fits."""
         if self._is_shutting_down:
             return
         zoom = TILE_MAX_ZOOM
@@ -703,7 +744,6 @@ class _TerrainTiles(QObject):
         self.image = QImage(
             (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, QImage.Format.Format_RGBA8888
         )
-        # Transparent until the tiles arrive, so the layer below stays visible meanwhile.
         self.image.fill(Qt.GlobalColor.transparent)
         self.tiles_drawn = 0
         self.version += 1
@@ -721,8 +761,7 @@ class _TerrainTiles(QObject):
     def _request_next(self) -> None:
         if self._is_shutting_down:
             return
-        # At most six in-flight requests for this texture; do not bulk fetch
-        # tiles outside the user-visible area or queue obsolete camera views.
+
         while len(self.pending) < 6 and self.queue:
             key = self.queue.pop(0)
             if key not in self.requested:
@@ -748,7 +787,7 @@ class _TerrainTiles(QObject):
                 bytes(reply.readAll())
             ):
                 self.cache[key] = image
-                # Bound decoded in-memory images; Qt's disk cache is persistent.
+
                 if len(self.cache) > 256:
                     oldest = next(iter(self.cache))
                     del self.cache[oldest]
@@ -758,7 +797,6 @@ class _TerrainTiles(QObject):
         self._request_next()
 
     def shutdown(self) -> None:
-        """Cancel network I/O before Qt tears down the OpenGL canvas."""
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
@@ -791,7 +829,23 @@ class _TerrainTiles(QObject):
         self.version += 1
         return True
 
-
+# ==============================================================================================
+# Class: _ViewState
+# Description: Defines the view state and groups its related data and behaviour.
+#
+# Attributes:
+#   primary                 : Data used by the class.
+#   context                 : Data used by the class.
+#   flight_level            : Data used by the class.
+#   statuses                : Data used by the class.
+#   selected                : Data used by the class.
+#   entries                 : Data used by the class.
+#   window                  : Data used by the class.
+#   overlays_visible        : Data used by the class.
+#   section                 : Data used by the class.
+#   section_start           : Data used by the class.
+#   traffic_time            : Data used by the class.
+# ==============================================================================================
 @dataclass
 class _ViewState:
     primary: list = field(default_factory=list)
@@ -802,20 +856,17 @@ class _ViewState:
     entries: list = field(default_factory=list)
     window: tuple[datetime, datetime] | None = None
     overlays_visible: bool = True
-    # Vertical section: the line A->B (scene coordinates) and, while drawing it, the first point.
     section: SectionLine | None = None
     section_start: tuple[float, float] | None = None
-    # Moment at which the traffic is drawn: the window start, or in between while animating.
     traffic_time: datetime | None = None
 
-
-# ==================================================================================================
+# ==============================================================================================
 # Class: SectorMap3DView
 # Description: 3D counterpart of SectorMapView with the same public interface (set_sectors,
 #              set_sector_statuses, highlight_sector, fit_to_sectors, zoom_in, zoom_out and the
 #              sector_clicked signal) plus the traffic inputs (set_trajectories, show_entries).
 #              Updates are coalesced and only applied while the view is visible.
-# ==================================================================================================
+# ==============================================================================================
 class SectorMap3DView(QWidget):
     sector_clicked = Signal(str)
 
@@ -855,16 +906,15 @@ class SectorMap3DView(QWidget):
         self.hover_timer.setSingleShot(True)
         self.hover_timer.setInterval(70)
         self.hover_timer.timeout.connect(self.update_hover)
-        # Last traffic / sector flights drawn, reused by the vertical section
-        # (scene x, y and flight level; see update_traffic / update_flights).
+        
         self.section_traffic: tuple | None = None
         self.section_trails = np.zeros((0, 3))
         self.section_paths: list[tuple[np.ndarray, bool]] = []
         self.section_markers: list[tuple[np.ndarray, str]] = []
         self.section_cache: dict[str, tuple] = {}
-        # Playback animation (see set_playback / show_entries).
+        
         self.playback_interval_ms = 0
-        self.animation: tuple[datetime, datetime, float] | None = None  # from, to, duration ms
+        self.animation: tuple[datetime, datetime, float] | None = None
         self.animation_clock = QElapsedTimer()
         self.animation_timer = QTimer(self)
         self.animation_timer.setInterval(ANIMATION_FRAME_MS)
@@ -878,7 +928,7 @@ class SectorMap3DView(QWidget):
         self.terrain = _TerrainTiles(
             TILE_MAX_PIXELS, TILE_MAX_TILES, "3d-detail", self
         )
-        # Drawn in this order: the coarse wide layer first, the detailed one on top.
+        
         self.terrain_layers = [
             (self.terrain_wide, self.terrain_wide_item),
             (self.terrain, self.terrain_item),
@@ -888,7 +938,6 @@ class SectorMap3DView(QWidget):
         self.canvas.camera_changed.connect(self.terrain_camera_timer.start)
 
     def shutdown(self) -> None:
-        """Quiesce drawing and downloads before the OpenGL widget is deleted."""
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
@@ -903,9 +952,6 @@ class SectorMap3DView(QWidget):
         self.terrain.shutdown()
         self.terrain_wide.shutdown()
         self.canvas.setUpdatesEnabled(False)
-        # Free pyqtgraph's scene references while its GL context is still
-        # alive, on the GUI thread (Qt's QOpenGLWidget cleanup requirement).
-        # The QOpenGLWidget itself is destroyed synchronously by the switcher.
         canvas = self.canvas
         if canvas.isValid():
             canvas.makeCurrent()
@@ -916,21 +962,13 @@ class SectorMap3DView(QWidget):
                 canvas.doneCurrent()
         canvas.hide()
 
-    # ------------------------------------------------------------------
-    # Widgets
-    # ------------------------------------------------------------------
     def build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        # The 3D controls live in a popup anchored beside the 2D/3D switch,
-        # rather than taking up a second toolbar row above the map.
-        # SectorMapSwitcher installs this panel in its 3D options menu.
         self.options_panel = QWidget()
         self.options_panel.setObjectName("viewOptionsPanel")
-        # Explicit colors for this popup only: no dark/system palette bleed-through.
-        # QWidgetAction embeds it in a QMenu, which may otherwise be dark on macOS.
         self.options_panel.setStyleSheet(
             styles.THREED_OPTIONS_PANEL_QSS
         )
@@ -1031,8 +1069,7 @@ class SectorMap3DView(QWidget):
         layout.addWidget(self.splitter, 1)
 
         footer = QHBoxLayout()
-        # Hide the permanent mouse-navigation hint to keep the map footer clean.
-        # Section-mode instructions still appear here while drawing A/B.
+        
         self.footer_hint = ElidedLabel("")
         self.footer_hint.setObjectName("hint")
         self.footer_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -1087,7 +1124,6 @@ class SectorMap3DView(QWidget):
         self.marker_item = gl.GLScatterPlotItem(pxMode=True, glOptions=SOLID_OPTIONS)
         self.marker_item.setDepthValue(TRAFFIC_DEPTH + 2)
 
-        # Vertical section: line on the ground and a translucent vertical "curtain" above it.
         self.section_line_item = gl.GLLinePlotItem(mode="lines", glOptions=SOLID_OPTIONS)
         self.section_line_item.setDepthValue(TRAFFIC_DEPTH + 3)
         self.section_curtain_item = gl.GLMeshItem(
@@ -1108,7 +1144,7 @@ class SectorMap3DView(QWidget):
             item.setVisible(False)
             canvas.addItem(item)
         self.label_layer.setVisible(True)
-        # Items whose height must follow the vertical exaggeration.
+        
         self.scaled_items = [
             self.level_plane_item, self.level_cut_item, self.traffic_item, self.trail_item,
             self.path_item,
@@ -1116,9 +1152,6 @@ class SectorMap3DView(QWidget):
             self.label_layer,
         ]
 
-    # ------------------------------------------------------------------
-    # Public interface (mirrors SectorMapView)
-    # ------------------------------------------------------------------
     def set_sectors(self, sectors, flight_level: int, context_sectors=None) -> None:
         primary = list(sectors)
         names = {sector.name for sector in primary}
@@ -1140,23 +1173,21 @@ class SectorMap3DView(QWidget):
         self.mark_dirty("colors", "labels", "flights")
 
     def set_sector_overlays_visible(self, visible: bool) -> None:
-        """Hide the sector volumes/labels (window without entries), like the 2D map."""
         if visible != self.state.overlays_visible:
             self.state.overlays_visible = visible
             self.mark_dirty("visibility", "labels")
 
     def set_trajectories(self, trajectories) -> None:
-        """New data loaded: forget the cached geometry and the traffic index."""
         self.trajectories = list(trajectories)
         self.traffic = None
         self.stop_animation()
-        self.clear_section()  # its coordinates depend on the projection, which is rebuilt
+        self.clear_section()
         self.projection = None
         self.geometry_cache.clear()
         self.fitted_bounds = None
-        self.canvas.zoom_limits = None  # recompute bounds for the next sector dataset
+        self.canvas.zoom_limits = None
         self.ground_key = None
-        self.terrain_versions.clear()  # the texture placement depends on the projection
+        self.terrain_versions.clear()
         for items in self.sector_items.values():
             self.canvas.removeItem(items.mesh_item)
             self.canvas.removeItem(items.edge_item)
@@ -1164,7 +1195,6 @@ class SectorMap3DView(QWidget):
         self.mark_dirty("sectors", "level", "colors", "labels", "traffic", "flights", "ground")
 
     def show_entries(self, sector_name, entries, start: datetime, end: datetime) -> None:
-        """Window shown in the GUI and the entries of the selected sector in it."""
         window = (start, end)
         if window != self.state.window:
             previous = self.state.traffic_time
@@ -1178,17 +1208,14 @@ class SectorMap3DView(QWidget):
                 and self.traffic_input.isChecked()
                 and self.projection is not None
             ):
-                # Glide from where the aircraft are drawn now (maybe mid-animation).
                 self.start_animation(previous, start)
             else:
                 self.stop_animation()
                 self.state.traffic_time = start
         self.state.entries = list(entries) if sector_name else []
-        # The aircraft of the selected sector are highlighted, so redraw the traffic too.
         self.mark_dirty("traffic", "flights")
 
     def set_playback(self, interval_ms: int) -> None:
-        """Time step period of the GUI playback in ms; 0 when stopped (aircraft jump)."""
         self.playback_interval_ms = max(0, int(interval_ms))
         if not self.playback_interval_ms:
             self.stop_animation()
@@ -1197,24 +1224,15 @@ class SectorMap3DView(QWidget):
         self.fit_camera(elevation=35.0)
 
     def set_card_reserved_space(self, pixels: int) -> None:
-        """Keep sector volumes left of the floating information card.
-
-        The GL models, map tiles and click targets remain in scene coordinates;
-        only the camera is reframed. The card itself stays in the same place.
-        """
         pixels = max(0, int(pixels))
         if pixels == self.reserved_right_px:
             return
         self.reserved_right_px = pixels
         if not pixels:
-            # Closing the overlay must preserve the user's current camera,
-            # especially its wheel/trackpad zoom and chosen orbit angle.
             self._card_camera_timer.stop()
             self._card_camera_pending = False
             return
         self._card_camera_pending = True
-        # Switching pages may not have laid out the OpenGL canvas yet.
-        # Reframe on the next GUI tick using its final viewport dimensions.
         self._card_camera_timer.start(0)
 
     def _fit_card_after_layout(self) -> None:
@@ -1236,9 +1254,6 @@ class SectorMap3DView(QWidget):
         self.canvas.setCameraPosition(elevation=elevation, azimuth=azimuth)
         self.canvas.camera_changed.emit()
 
-    # ------------------------------------------------------------------
-    # Update scheduling
-    # ------------------------------------------------------------------
     def mark_dirty(self, *flags: str) -> None:
         self.dirty.update(flags)
         if self.isVisible():
@@ -1248,8 +1263,6 @@ class SectorMap3DView(QWidget):
         super().showEvent(event)
         if self.dirty:
             self.update_timer.start()
-        # If the card was closed while 3D was hidden, restore its full
-        # viewport here rather than keeping the old shifted camera.
         if self._card_camera_pending:
             self._card_camera_timer.start(0)
 
@@ -1290,9 +1303,6 @@ class SectorMap3DView(QWidget):
         self.update_status_text()
         self.canvas.update()
 
-    # ------------------------------------------------------------------
-    # Sectors
-    # ------------------------------------------------------------------
     def displayed_sectors(self) -> list:
         if self.all_levels_input.isChecked():
             return self.state.primary + self.state.context
@@ -1413,8 +1423,6 @@ class SectorMap3DView(QWidget):
                 float(bounds[:, 0].min()), float(bounds[:, 1].min()),
                 float(bounds[:, 2].max()), float(bounds[:, 3].max()),
             )
-            # Re-centre only when the area changes (another centre, new data), not on
-            # every time step, so the camera the user chose is kept while browsing.
             if self.fitted_bounds is None or not np.allclose(fit_bounds, self.fitted_bounds, atol=1.0):
                 self.fitted_bounds = fit_bounds
                 self.fit_camera(elevation=35.0)
@@ -1451,7 +1459,6 @@ class SectorMap3DView(QWidget):
             meshdata.setFaceColors(colors)
             items.mesh_item.meshDataChanged()
             items.edge_item.setData(color=_rgba(style.edge, style.edge_alpha), width=style.edge_width)
-            # Selected sector drawn last among the volumes so its colour dominates.
             items.mesh_item.setDepthValue(
                 VOLUME_DEPTH + (2 if name == self.state.selected else 0)
             )
@@ -1506,9 +1513,6 @@ class SectorMap3DView(QWidget):
                 )
         self.label_layer.set_labels(labels)
 
-    # ------------------------------------------------------------------
-    # Ground, flight level plane, vertical scale
-    # ------------------------------------------------------------------
     def ground_rectangle(self, margin: float = GROUND_MARGIN) -> tuple[float, float, float, float] | None:
         if self.scene_bounds is None:
             return None
@@ -1517,7 +1521,6 @@ class SectorMap3DView(QWidget):
         return min_x - margin, min_y - margin, max_x + margin, max_y + margin
 
     def wide_ground_rectangle(self) -> tuple[float, float, float, float] | None:
-        """Area of the coarse background map, kept away from the Mercator poles."""
         rectangle = self.ground_rectangle(WIDE_GROUND_MARGIN)
         if rectangle is None or self.projection is None:
             return None
@@ -1531,7 +1534,6 @@ class SectorMap3DView(QWidget):
         wide = self.wide_ground_rectangle()
         if rectangle is None or wide is None:
             return
-        # Called on every sector change (e.g. each time step): only redo it when it changes.
         key = (
             rectangle,
             tuple(sector.name for sector in self.state.primary),
@@ -1550,7 +1552,6 @@ class SectorMap3DView(QWidget):
         )
         self.ground_item.setVisible(True)
 
-        # Graticule over the whole ground: every 1, 2 or 5 degrees depending on its size.
         projection = self.projection
         corner_mx, corner_my = projection.to_mercator(
             np.array([min_x, max_x]), np.array([min_y, max_y])
@@ -1575,7 +1576,6 @@ class SectorMap3DView(QWidget):
             color=_rgba(GRATICULE_COLOR, 0.35), width=1.0,
         )
 
-        # Footprints of the coloured sectors projected on the ground.
         footprints = [
             self.geometry_cache[sector.name].footprint
             for sector in self.state.primary
@@ -1598,12 +1598,6 @@ class SectorMap3DView(QWidget):
         self.update_terrain_texture()
 
     def refresh_visible_terrain(self) -> None:
-        """Show crisp OSM cartography in the current *visible* 3D footprint.
-
-        A full-region texture cannot scale to street-level detail without
-        downloading thousands of tiles. The coarse background remains under
-        this focused layer, which follows the user's camera after zoom/pan.
-        """
         if not self.terrain_input.isChecked() or self.projection is None:
             return
         rectangle = self.wide_ground_rectangle()
@@ -1613,8 +1607,6 @@ class SectorMap3DView(QWidget):
         hits: list[tuple[float, float]] = []
         width = max(1, self.canvas.width())
         height = max(1, self.canvas.height())
-        # Sample the screen instead of assuming a fixed geographic rectangle.
-        # This automatically follows all mouse/trackpad pan and zoom actions.
         for fraction_y in (0.0, 0.25, 0.5, 0.75, 1.0):
             for fraction_x in (0.0, 0.25, 0.5, 0.75, 1.0):
                 try:
@@ -1623,14 +1615,12 @@ class SectorMap3DView(QWidget):
                     )
                     point = ground_point(origin, direction, 0.0)
                 except (RuntimeError, ValueError, ZeroDivisionError):
-                    # GL camera matrices may not be available before first show.
                     point = None
                 if point is not None and all(np.isfinite(value) for value in point):
                     hits.append((float(point[0]), float(point[1])))
         if len(hits) >= 4:
             xs = [point[0] for point in hits]
             ys = [point[1] for point in hits]
-            # A little overlap prevents seams while the camera moves.
             margin_x = max((max(xs) - min(xs)) * 0.08, 1.0)
             margin_y = max((max(ys) - min(ys)) * 0.08, 1.0)
             left = max(min_x, min(xs) - margin_x)
@@ -1662,13 +1652,12 @@ class SectorMap3DView(QWidget):
             return
         item.setVisible(True)
         if self.terrain_versions.get(id(tiles)) == tiles.version:
-            return  # the texture already holds this image
+            return
         self.terrain_versions[id(tiles)] = tiles.version
         width, height = image.width(), image.height()
         pixels = np.frombuffer(image.constBits(), dtype=np.ubyte).reshape(
             height, image.bytesPerLine()
         )[:, : width * 4].reshape(height, width, 4)
-        # GLImageItem expects data[x, y] with y growing northwards (row 0 of the image is north).
         data = np.ascontiguousarray(pixels[::-1].transpose(1, 0, 2))
         left, top, right, bottom = bounds
         x0, y_north = self.projection.from_mercator(left, top)
@@ -1736,7 +1725,6 @@ class SectorMap3DView(QWidget):
         depth = max(max_y - min_y, 1.0)
         aspect = max(self.canvas.width(), 1) / max(self.canvas.height(), 1)
         fov = radians(self.canvas.opts["fov"])
-        # The field of view is horizontal: fit the width, and the depth through the aspect ratio.
         distance = max(width, depth * aspect * 0.75) / (2 * tan(fov / 2)) * 1.3
         z_middle = float(self.projection.z(self.max_level)) * self.vertical_scale() * 0.3
         self.canvas.setCameraPosition(
@@ -1747,17 +1735,14 @@ class SectorMap3DView(QWidget):
         )
         if self.reserved_right_px:
             self._keep_3d_sectors_clear_of_card()
-        # Base the min/max zoom on the *final* Fit, including space for the card.
         self.canvas.set_zoom_reference(float(self.canvas.opts["distance"]))
         self.terrain_camera_timer.start()
 
     def _sector_screen_bounds(self) -> tuple[float, float, float, float] | None:
-        """Projected bounding box of primary-sector volumes in canvas pixels."""
         bounds = self.fitted_bounds or self.scene_bounds
         if bounds is None or self.projection is None:
             return None
         min_x, min_y, max_x, max_y = bounds
-        # The sector meshes are vertically exaggerated by vertical_scale().
         z_top = float(self.projection.z(self.max_level)) * self.vertical_scale()
         matrix = view_projection(self.canvas)
         xs, ys = [], []
@@ -1772,19 +1757,11 @@ class SectorMap3DView(QWidget):
         return min(xs), min(ys), max(xs), max(ys)
 
     def _keep_3d_sectors_clear_of_card(self) -> None:
-        """Fill the unobstructed part of the 3D canvas without covering the card.
-
-        A lateral pan alone leaves the sector footprints too small: the normal
-        Fit is calculated for the *whole* canvas, but the card uses its right
-        side. Instead fit the projected primary-sector volumes into the free
-        rectangle, both zooming in when there is spare room and zooming out
-        when needed. Camera-only changes preserve meshes and click targets.
-        """
         canvas_width = self.canvas.width()
         canvas_height = self.canvas.height()
         reserved = min(self.reserved_right_px, max(0, canvas_width - 160))
         safe_width = canvas_width - reserved
-        margin = 25.0  # leave sector labels clear of the card and edges
+        margin = 25.0
         fit_width = safe_width - 2.0 * margin
         fit_height = canvas_height - 2.0 * margin
         if fit_width <= 0 or fit_height <= 0:
@@ -1794,13 +1771,9 @@ class SectorMap3DView(QWidget):
         target_y = canvas_height / 2.0
         fov = radians(float(self.canvas.opts["fov"]))
 
-        # The bounds are measured in the *actual* 3D camera projection, so
-        # elevation, vertical exaggeration and perspective all count.
         for _ in range(12):
             box = self._sector_screen_bounds()
             if box is None:
-                # Only needed if some of the projected 3D corners are behind
-                # the camera (extreme zoom or a steep user-selected angle).
                 self.canvas.setCameraPosition(
                     distance=float(self.canvas.opts["distance"]) * 1.45
                 )
@@ -1811,16 +1784,12 @@ class SectorMap3DView(QWidget):
             height = max(1.0, bottom - top)
             scale = max(width / fit_width, height / fit_height)
 
-            # scale < 1 means the sector group is smaller than the available
-            # space. Enlarge it; the previous algorithm only ever zoomed out.
             if scale < 0.965 or scale > 1.005:
                 factor = min(1.6, max(0.72, scale * 1.025))
                 self.canvas.setCameraPosition(
                     distance=float(self.canvas.opts["distance"]) * factor
                 )
 
-            # Shift to the centre of the *free* area, not the whole viewport.
-            # Use the inverse view matrix so this also works at tilted angles.
             projected = self._sector_screen_bounds()
             if projected is None:
                 continue
@@ -1842,8 +1811,6 @@ class SectorMap3DView(QWidget):
             if 0.965 <= scale <= 1.005 and abs(dx) <= 1.0 and abs(dy) <= 1.0:
                 break
 
-        # Allow a final small zoom-out if perspective makes any corner poke
-        # through the reserved rectangle after the centring adjustment.
         final_box = self._sector_screen_bounds()
         if final_box is not None:
             left, top, right, bottom = final_box
@@ -1859,9 +1826,6 @@ class SectorMap3DView(QWidget):
                         distance=float(self.canvas.opts["distance"]) * overflow * 1.025
                     )
 
-    # ------------------------------------------------------------------
-    # Playback animation
-    # ------------------------------------------------------------------
     def start_animation(self, origin: datetime, target: datetime) -> None:
         duration = max(ANIMATION_FRAME_MS, self.playback_interval_ms * ANIMATION_FILL)
         self.animation = (origin, target, duration)
@@ -1870,7 +1834,6 @@ class SectorMap3DView(QWidget):
             self.animation_timer.start()
 
     def stop_animation(self) -> None:
-        """Finish at once: the traffic is drawn at the target (window start)."""
         self.animation_timer.stop()
         if self.animation is not None:
             self.state.traffic_time = self.animation[1]
@@ -1895,9 +1858,6 @@ class SectorMap3DView(QWidget):
         self.update_status_text()
         self.canvas.update()
 
-    # ------------------------------------------------------------------
-    # Traffic
-    # ------------------------------------------------------------------
     def traffic_index(self) -> TrafficIndex | None:
         if self.traffic is None and self.trajectories:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1908,7 +1868,6 @@ class SectorMap3DView(QWidget):
         return self.traffic
 
     def section_points(self, path: np.ndarray) -> np.ndarray:
-        """(longitude, latitude, FL) rows -> (scene x, scene y, FL) rows."""
         x, y = self.projection.xy(path[:, 0], path[:, 1])
         return np.column_stack((x, y, path[:, 2]))
 
@@ -1928,7 +1887,7 @@ class SectorMap3DView(QWidget):
             self.trail_item.setVisible(False)
             return
         traffic = self.traffic_index()
-        rectangle = self.wide_ground_rectangle()  # aircraft over the whole visible map
+        rectangle = self.wide_ground_rectangle()
         if traffic is None or rectangle is None:
             self.traffic_item.setVisible(False)
             self.trail_item.setVisible(False)
@@ -1945,7 +1904,6 @@ class SectorMap3DView(QWidget):
         points = self.scene_points(snapshot.longitude, snapshot.latitude, snapshot.flight_level)
         inside = within(points)
         self.traffic_count = int(inside.sum())
-        # Aircraft of the flights entering the selected sector: bigger and in the sector colour.
         sector_flights = {entry.flight_identifier for entry in self.state.entries}
         highlighted = (
             np.isin(snapshot.flight_identifiers, list(sector_flights))
@@ -1967,7 +1925,7 @@ class SectorMap3DView(QWidget):
                 self.section_trails = np.column_stack((trail_x, trail_y, pairs[:, 2]))
             pairs = self.scene_points(pairs[:, 0], pairs[:, 1], pairs[:, 2]) if len(pairs) else pairs
             if len(pairs):
-                keep = within(pairs[1::2])  # by the newer end of each pair
+                keep = within(pairs[1::2])
                 pairs = pairs.reshape(-1, 2, 3)[keep].reshape(-1, 3)
             _set_lines(
                 self.trail_item, pairs, color=_rgba(TRAIL_COLOR, 0.55), width=1.2, antialias=True
@@ -2025,7 +1983,6 @@ class SectorMap3DView(QWidget):
 
     def update_status_text(self) -> None:
         if self.section_button.isChecked():
-            # Drawing a section: the instructions replace the navigation hint, in orange.
             self.footer_hint.setText(
                 "Section: click point A on the ground  (press Section again to cancel)"
                 if self.state.section_start is None
@@ -2038,11 +1995,7 @@ class SectorMap3DView(QWidget):
             self.footer_hint.hide()
             self.footer_hint.setStyleSheet("")
 
-    # ------------------------------------------------------------------
-    # Vertical section
-    # ------------------------------------------------------------------
     def section_mode_toggled(self, checked: bool) -> None:
-        """Section button: while checked, the next two clicks on the ground are A and B."""
         self.state.section_start = None
         if checked:
             self.canvas.setCursor(Qt.CursorShape.CrossCursor)
@@ -2062,7 +2015,7 @@ class SectorMap3DView(QWidget):
             return
         (ax, ay), (bx, by) = self.state.section_start, point
         if np.hypot(bx - ax, by - ay) < 1.0:
-            return  # same point twice: wait for a real B
+            return
         self.state.section = SectionLine(ax, ay, bx, by)
         self.state.section_start = None
         self.section_cache.clear()
@@ -2080,14 +2033,12 @@ class SectorMap3DView(QWidget):
         self.mark_dirty("section", "labels")
 
     def set_section_expanded(self, expanded: bool) -> None:
-        """Expand: the section uses the whole map area (the 3D scene is hidden meanwhile)."""
         self.canvas.setVisible(not expanded)
         if not expanded:
             total = max(1, self.splitter.height())
             self.splitter.setSizes([int(total * 0.5), total - int(total * 0.5)])
 
     def set_section_window(self, detached: bool) -> None:
-        """Window: move the section panel to its own resizable window and back."""
         view = self.section_view
         if detached and self.section_window is None:
             view.set_button_checked(view.expand_button, False)
@@ -2095,7 +2046,7 @@ class SectorMap3DView(QWidget):
             self.canvas.setVisible(True)
             window = SectionWindow(self)
             window.closed.connect(lambda: self.set_section_window(False))
-            window.layout().addWidget(view)  # reparents the panel out of the splitter
+            window.layout().addWidget(view)
             view.show()
             self.section_window = window
             window.show()
@@ -2136,7 +2087,6 @@ class SectorMap3DView(QWidget):
         return ground_point(origin, direction, 0.0)
 
     def draw_section_line(self, hover: tuple[float, float] | None = None) -> None:
-        """Line A-B on the ground and the vertical curtain above it (or the line being drawn)."""
         line = self.state.section
         start = self.state.section_start
         if line is None and start is not None and hover is not None:
@@ -2145,7 +2095,6 @@ class SectorMap3DView(QWidget):
             self.section_line_item.setVisible(False)
             self.section_curtain_item.setVisible(False)
             if start is not None:
-                # Only A so far: a small cross on the ground.
                 x, y = start
                 size = 4.0
                 _set_lines(
@@ -2237,14 +2186,10 @@ class SectorMap3DView(QWidget):
             data.time_text = f"{self.state.traffic_time:%H:%M}"
         self.section_view.set_data(data)
 
-    # ------------------------------------------------------------------
-    # Picking
-    # ------------------------------------------------------------------
     def pick(self, position: QPointF) -> tuple[str, bool] | None:
         if not self.sector_items or not self.state.overlays_visible:
             return None
         origin, direction = self.canvas.ray(position)
-        # Volumes live in unscaled heights: undo the vertical exaggeration on the ray.
         scale = self.vertical_scale()
         origin = origin / np.array([1.0, 1.0, scale])
         direction = direction / np.array([1.0, 1.0, scale])
@@ -2254,7 +2199,7 @@ class SectorMap3DView(QWidget):
             for items in self.sector_items.values()
             for volume in items.geometry.pick_volumes
         ]
-        # Coloured sectors (the ones in the table) win over grey context sectors.
+        
         hit = pick_volume(origin, direction, [v for v in volumes if v.sector_name in primary])
         if hit is not None:
             return hit[0].sector_name, True
@@ -2271,7 +2216,6 @@ class SectorMap3DView(QWidget):
 
     def canvas_hovered(self, position: QPointF) -> None:
         if self.section_button.isChecked():
-            # Rubber band from A to the mouse while the section is being drawn.
             if self.state.section_start is not None:
                 hover = self.ground_hit(position)
                 if hover is not None:

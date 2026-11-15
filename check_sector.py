@@ -17,7 +17,18 @@ from src.services.trajectory_entry_detector import detect_entries
 
 DATA = Path("data")
 
-
+# ==============================================================================================
+# Function: load_entries_and_airspace
+# Description: Performs the load entries and airspace operation.
+#
+# Inputs:
+#   min_s                 : Input value [unspecified].
+#   reentry_s             : Input value [unspecified].
+#   use_cache             : Input value [unspecified].
+#
+# Outputs:
+#   return                : Result or side effects of the operation.
+# ==============================================================================================
 def load_entries_and_airspace(min_s, reentry_s, use_cache=True):
     airspace = load_airspace(
         are_path=DATA / "sectors_1608.are",
@@ -45,7 +56,13 @@ def load_entries_and_airspace(min_s, reentry_s, use_cache=True):
     cache.write_bytes(pickle.dumps(entries))
     return entries, airspace
 
-
+# ==============================================================================================
+# Function: main
+# Description: Performs the main operation.
+#
+# Outputs:
+#   return                : Result or side effects of the operation.
+# ==============================================================================================
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("sector")
@@ -88,7 +105,6 @@ def main():
     print(f"Entradas del sector en total: {len(mine)} (por dia: "
           f"{ {str(d): n for d, n in sorted(day_counts.items())} })")
 
-    # --- entradas en el rango pedido
     shown = [e for e in mine if t_from <= e.entry_time < t_to]
     print(f"\nEntradas entre {a.t_from} y {a.t_to}: {len(shown)}")
     for e in shown[:60]:
@@ -97,7 +113,6 @@ def main():
     if len(shown) > 60:
         print(f"  ... ({len(shown) - 60} mas)")
 
-    # --- demanda
     active = active_intervals_by_sector(airspace, {a.sector})
     demands = calculate_demand(
         entries, cap, active, window_minutes=a.window, step_minutes=a.step
@@ -127,7 +142,6 @@ def main():
         for s, e in active[a.sector]:
             if s.date() <= day <= e.date():
                 print(f"  {s:%Y-%m-%d %H:%M} -> {e:%Y-%m-%d %H:%M}")
-
 
 if __name__ == "__main__":
     main()

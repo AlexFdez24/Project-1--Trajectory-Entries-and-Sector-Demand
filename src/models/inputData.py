@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import date, time
 
-# ================================================================
+# ==============================================================================================
 # Class: FileHeader
 # Description: Standard header for SPC, CFG, and COS files.
 #
@@ -14,7 +14,7 @@ from datetime import date, time
 #   airac_end_date    : End date of the AIRAC cycle [date].
 #   number_of_records : Record count contained in the file [int].
 #   datasource        : Source of the data [str].
-# ================================================================
+# ==============================================================================================
 @dataclass
 class FileHeader:
     marker: str
@@ -30,20 +30,20 @@ class FileHeader:
 # ---------------------------------------------------------------------------
 # ARE - Airblocks
 # ---------------------------------------------------------------------------
-# ===========================================================================
+# ==============================================================================================
 # Class: AirspacePoint
 # Description: Defines a geographical coordinate point (latitude/longitude).
 #
 # Attributes:
 #   latitude  : Geographical latitude coordinate in degrees [float].
 #   longitude : Geographical longitude coordinate in degrees [float].
-# ===========================================================================
+# ==============================================================================================
 @dataclass
 class AirspacePoint:
     latitude: float
     longitude: float
 
-# ===========================================================================================
+# ==============================================================================================
 # Class: Airblock
 # Description: Defines a 3D airspace block, including geographical bounds, vertical limits, 
 #              metrics, and boundary coordinates.
@@ -65,7 +65,7 @@ class AirspacePoint:
 #   value_2          : Domain-specific parameter 2 [float].
 #   name             : Name of the airblock [str].
 #   points           : List of boundary points defining the perimeter [list[AirspacePoint]].
-# ===========================================================================================
+# ==============================================================================================
 @dataclass
 class Airblock:
     number_of_points: int
@@ -86,10 +86,10 @@ class Airblock:
     points: list[AirspacePoint] = field(default_factory=list)
 
 
-# -------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # SLS - Elementary sectors
-# -------------------------------------------------------------------------------------
-# =====================================================================================
+# ---------------------------------------------------------------------------
+# ==============================================================================================
 # Class: SectorListRecord
 # Description: Mapping record connecting an elementary sector to a 3D airspace volume.
 #
@@ -99,7 +99,7 @@ class Airblock:
 #   volume_name          : Name of the associated airspace volume [str].
 #   volume_bottom_level  : Minimum flight level of the volume [float].
 #   volume_top_level     : Maximum flight level of the volume [float].
-# =====================================================================================
+# ==============================================================================================
 @dataclass
 class SectorListRecord:
     sector_name: str
@@ -109,10 +109,10 @@ class SectorListRecord:
     volume_top_level: float
 
 
-# ------------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # SPC - Airspace / collapsed sectors
-# ------------------------------------------------------------------------------------------
-# ==========================================================================================
+# ---------------------------------------------------------------------------
+# ==============================================================================================
 # Class: SubAirspace
 # Description: Represents a component sector or element within a larger airspace structure.
 #
@@ -120,14 +120,14 @@ class SectorListRecord:
 #   marker        : Marker tag [str].
 #   name          : Name of the sub-airspace element [str].
 #   airspace_type : Type of the sub-airspace [str].
-# ==========================================================================================
+# ==============================================================================================
 @dataclass
 class SubAirspace:
     marker: str
     name: str
     airspace_type: str
 
-# ==========================================================================================
+# ==============================================================================================
 # Class: SpcAirspace
 # Description: Represents a collapsed airspace structure.
 #
@@ -139,7 +139,7 @@ class SubAirspace:
 #   number_of_sub_airspaces : Count of sub-airspaces [int].
 #   category                : Optional classification category [str | None].
 #   sub_airspaces           : List of contained SubAirspace structures [list[SubAirspace]].
-# ==========================================================================================
+# ==============================================================================================
 @dataclass
 class SpcAirspace:
     marker: str
@@ -150,7 +150,7 @@ class SpcAirspace:
     category: str | None = None
     sub_airspaces: list[SubAirspace] = field(default_factory=list)
 
-# ================================================================================
+# ==============================================================================================
 # Class: SpcFile
 # Description: Container structure representing the full contents of an SPC file.
 #
@@ -158,7 +158,7 @@ class SpcAirspace:
 #   header      : Shared header [FileHeader | None].
 #   airac_cycle : AIRAC cycle reference code [int | None].
 #   airspaces   : List of airspaces defined in the file [list[SpcAirspace]].
-# ================================================================================
+# ==============================================================================================
 @dataclass
 class SpcFile:
     header: FileHeader | None
@@ -166,10 +166,10 @@ class SpcFile:
     airspaces: list[SpcAirspace] = field(default_factory=list)
 
 
-# ------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # CFG - Configurations
-# ------------------------------------------------------------------------------
-# ==============================================================================
+# ---------------------------------------------------------------------------
+# ==============================================================================================
 # Class: ConfigurationRecord
 # Description: Defines a sector assignment within a specific ACC configuration.
 #
@@ -177,31 +177,31 @@ class SpcFile:
 #   acc_name           : Name of the Area Control Center (ACC) [str].
 #   configuration_name : Name of the sector configuration scheme [str].
 #   sector_name        : Name of the sector [str].
-# ==============================================================================
+# ==============================================================================================
 @dataclass
 class ConfigurationRecord:
     acc_name: str
     configuration_name: str
     sector_name: str
 
-# ===============================================================================
+# ==============================================================================================
 # Class: ConfigurationFile
 # Description: Container structure representing the full contents of a CFG file.
 #
 # Attributes:
 #   header  : Shared header [FileHeader].
 #   records : List of configuration records [list[ConfigurationRecord]].
-# ===============================================================================
+# ==============================================================================================
 @dataclass
 class ConfigurationFile:
     header: FileHeader
     records: list[ConfigurationRecord] = field(default_factory=list)
 
 
-# -------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # COS - Opening scheme
-# -------------------------------------------------------------------------------
-# ===============================================================================
+# ---------------------------------------------------------------------------
+# ==============================================================================================
 # Class: OpeningSchemeRecord
 # Description: Schedule entry defining an operational sector configuration for a 
 #              specific ACC during a time interval.
@@ -213,7 +213,7 @@ class ConfigurationFile:
 #   end_time           : End time of the configuration [time].
 #   configuration_name : Name of the configuration applied [str].
 #   origin             : Data source [str].
-# ===============================================================================
+# ==============================================================================================
 @dataclass
 class OpeningSchemeRecord:
     date: date
@@ -223,14 +223,14 @@ class OpeningSchemeRecord:
     configuration_name: str
     origin: str
 
-# ===============================================================================
+# ==============================================================================================
 # Class: OpeningSchemeFile
 # Description: Container structure representing the full contents of a COS file.
 #
 # Attributes:
 #   header  : Shared header [FileHeader | None].
 #   records : List of opening schedule entries [list[OpeningSchemeRecord]].
-# ===============================================================================
+# ==============================================================================================
 @dataclass
 class OpeningSchemeFile:
     header: FileHeader | None
