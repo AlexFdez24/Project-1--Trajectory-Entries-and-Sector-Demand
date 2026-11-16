@@ -1,12 +1,28 @@
-"""Tests for src.services.entry_exporter."""
-
 from datetime import datetime
 from pathlib import Path
 
 from src.models.entry import Entry
 from src.services.entry_exporter import export_entries_csv
 
-
+# ==============================================================================================
+# Function: _entry
+# Description: Provides a test helper for entry.
+#
+# Inputs:
+#   fid                 : Fid used by the test [int].
+#   call_sign           : Call sign used by the test [str].
+#   sector              : Sector used by the test [str].
+#   entry_h             : Entry h used by the test [int].
+#   entry_m             : Entry m used by the test [int].
+#   entry_s             : Entry s used by the test [int].
+#   exit_h              : Exit h used by the test [int].
+#   exit_m              : Exit m used by the test [int].
+#   exit_s              : Exit s used by the test [int].
+#   duration            : Duration used by the test [float].
+#
+# Outputs:
+#   return              : Value produced by the helper [Entry].
+# ==============================================================================================
 def _entry(
     fid: int = 1,
     call_sign: str = "TST001",
@@ -28,7 +44,10 @@ def _entry(
         duration_seconds=duration,
     )
 
-
+# ==============================================================================================
+# Class: TestExportEntriesCsv
+# Description: Groups test cases for testexportentriescsv.
+# ==============================================================================================
 class TestExportEntriesCsv:
 
     def test_creates_file(self, tmp_path: Path):

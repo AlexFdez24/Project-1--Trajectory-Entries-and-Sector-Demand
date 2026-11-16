@@ -1,28 +1,3 @@
-"""Tests for the linked airspace domain model (sectors.py + airspace_builder.py)..
-
-Fixture airspace
-----------------
-Airblocks:   A1 (square 0-10 lon, 0-10 lat), A2 (5-15, 0-10),
-             A3 (0-10, 5-15),               A4 (5-15, 5-15)
-             All coordinates in minutes of arc.
-
-Elementary sectors:
-    ES_1 → Volume(A1, FL000-FL245) + Volume(A2, FL000-FL245)
-    ES_2 → Volume(A3, FL245-FL660) + Volume(A4, FL245-FL660)
-
-Collapsed sector:
-    CS_1 (type CS) → members [ES_1, ES_2]
-
-Configurations (ACC = "TESTACC"):
-    CONF_1 → [ES_1]
-    CONF_2 → [CS_1]
-
-Opening scheme (day 2014-02-06):
-    Period 1: TESTACC, CONF_1, 06:00 → 12:00
-    Period 2: TESTACC, CONF_2, 12:00 → 20:00
-    Period 3: TESTACC, CONF_1, 20:00 → 00:00  (crosses midnight → ends 00:01 next day)
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, time
@@ -53,9 +28,17 @@ from src.models.inputData import (
     OpeningSchemeRecord,
 )
 
-
+# ==============================================================================================
+# Function: _dummy_header
+# Description: Provides a test helper for dummy header.
+#
+# Inputs:
+#   file_type           : File type used by the test [str].
+#
+# Outputs:
+#   return              : Value produced by the helper [FileHeader].
+# ==============================================================================================
 def _dummy_header(file_type: str = "SPC") -> FileHeader:
-    """Return a FileHeader with dummy values for use in tests."""
     return FileHeader(
         marker="H",
         file_type=file_type,
@@ -67,13 +50,20 @@ def _dummy_header(file_type: str = "SPC") -> FileHeader:
         datasource="TEST",
     )
 
-
-# ---------------------------------------------------------------------------
-# Helpers to build raw polygon points for a rectangle
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Function: _rect
+# Description: Provides a test helper for rect.
+#
+# Inputs:
+#   lon_min             : Lon min used by the test [float].
+#   lon_max             : Lon max used by the test [float].
+#   lat_min             : Lat min used by the test [float].
+#   lat_max             : Lat max used by the test [float].
+#
+# Outputs:
+#   return              : Value produced by the helper [list[AirspacePoint]].
+# ==============================================================================================
 def _rect(lon_min, lon_max, lat_min, lat_max) -> list[AirspacePoint]:
-    """Return four corner AirspacePoints forming a rectangle."""
     return [
         AirspacePoint(longitude=lon_min, latitude=lat_min),
         AirspacePoint(longitude=lon_max, latitude=lat_min),
@@ -81,9 +71,18 @@ def _rect(lon_min, lon_max, lat_min, lat_max) -> list[AirspacePoint]:
         AirspacePoint(longitude=lon_min, latitude=lat_max),
     ]
 
-
+# ==============================================================================================
+# Function: _make_airblock
+# Description: Provides a test helper for make airblock.
+#
+# Inputs:
+#   name                : Name used by the test [str].
+#   points              : Points used by the test [list[AirspacePoint]].
+#
+# Outputs:
+#   return              : Value produced by the helper [Airblock].
+# ==============================================================================================
 def _make_airblock(name: str, points: list[AirspacePoint]) -> Airblock:
-    """Create an Airblock with dummy header values (only name and points matter for tests)."""
     return Airblock(
         name=name,
         number_of_points=len(points),
@@ -103,21 +102,21 @@ def _make_airblock(name: str, points: list[AirspacePoint]) -> Airblock:
         points=points,
     )
 
-
-# ---------------------------------------------------------------------------
-# Fixture
-# ---------------------------------------------------------------------------
-
 @pytest.fixture
+
+# ==============================================================================================
+# Function: airspace
+# Description: Provides a test helper for airspace.
+#
+# Outputs:
+#   return              : Value produced by the helper [Airspace].
+# ==============================================================================================
 def airspace() -> Airspace:
-    """Return a small, self-consistent Airspace for testing."""
-    # -- Airblocks ---------------------------------------------------------
     ab_A1 = _make_airblock("A1", _rect(0, 10, 0, 10))
     ab_A2 = _make_airblock("A2", _rect(5, 15, 0, 10))
     ab_A3 = _make_airblock("A3", _rect(0, 10, 5, 15))
     ab_A4 = _make_airblock("A4", _rect(5, 15, 5, 15))
 
-    # -- SLS records -------------------------------------------------------
     sls = [
         SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A1", volume_bottom_level=0.0,   volume_top_level=245.0),
         SectorListRecord(sector_name="ES_1", volume_sign="+", volume_name="A2", volume_bottom_level=0.0,   volume_top_level=245.0),
@@ -125,7 +124,6 @@ def airspace() -> Airspace:
         SectorListRecord(sector_name="ES_2", volume_sign="+", volume_name="A4", volume_bottom_level=245.0, volume_top_level=660.0),
     ]
 
-    # -- SPC file ----------------------------------------------------------
     spc_file = SpcFile(
         header=_dummy_header("SPC"),
         airac_cycle="1402",
@@ -145,7 +143,6 @@ def airspace() -> Airspace:
         ],
     )
 
-    # -- CFG file ----------------------------------------------------------
     cfg_file = ConfigurationFile(
         header=_dummy_header("CFG"),
         records=[
@@ -154,7 +151,6 @@ def airspace() -> Airspace:
         ],
     )
 
-    # -- COS file ----------------------------------------------------------
     day = date(2014, 2, 6)
     cos_file = OpeningSchemeFile(
         header=_dummy_header("COS"),
@@ -182,12 +178,12 @@ def airspace() -> Airspace:
         opening_scheme_file=cos_file,
     )
 
-
-# ---------------------------------------------------------------------------
-# Volume tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestVolume
+# Description: Groups test cases for testvolume.
+# ==============================================================================================
 class TestVolume:
+
     def test_contains_level_inside(self):
         v = Volume("A1", 0.0, 245.0, _rect(0, 10, 0, 10))
         assert v.contains_level(100.0) is True
@@ -222,12 +218,12 @@ class TestVolume:
         p2 = v.polygon
         assert p1 is p2
 
-
-# ---------------------------------------------------------------------------
-# ElementarySector tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestElementarySector
+# Description: Groups test cases for testelementarysector.
+# ==============================================================================================
 class TestElementarySector:
+
     def test_bottom_and_top_level(self, airspace):
         es1 = airspace.elementary_sectors["ES_1"]
         assert es1.bottom_level == 0.0
@@ -237,12 +233,12 @@ class TestElementarySector:
         es1 = airspace.elementary_sectors["ES_1"]
         assert len(es1.volumes) == 2
 
-
-# ---------------------------------------------------------------------------
-# Airspace.elementary_sectors_of tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestElementarySectorsOf
+# Description: Groups test cases for testelementarysectorsof.
+# ==============================================================================================
 class TestElementarySectorsOf:
+
     def test_resolve_elementary_sector(self, airspace):
         result = airspace.elementary_sectors_of("ES_1")
         assert len(result) == 1
@@ -258,13 +254,12 @@ class TestElementarySectorsOf:
         result = airspace.elementary_sectors_of("UNKNOWN")
         assert result == []
 
-
-
-# ---------------------------------------------------------------------------
-# OperationalSector tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestOperationalSector
+# Description: Groups test cases for testoperationalsector.
+# ==============================================================================================
 class TestOperationalSector:
+
     def test_elementary_sector_not_collapsed(self, airspace):
         op = airspace.operational_sector("ES_1")
         assert op is not None
@@ -277,7 +272,6 @@ class TestOperationalSector:
 
     def test_collapsed_sector_volume_count(self, airspace):
         op = airspace.operational_sector("CS_1")
-        # CS_1 = ES_1 (2 volumes) + ES_2 (2 volumes)
         assert len(op.volumes) == 4
 
     def test_unknown_sector_returns_none(self, airspace):
@@ -288,12 +282,12 @@ class TestOperationalSector:
         op = airspace.operational_sector("ES_1")
         assert isinstance(op.footprint, BaseGeometry)
 
-
-# ---------------------------------------------------------------------------
-# OpeningPeriod tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestOpeningPeriod
+# Description: Groups test cases for testopeningperiod.
+# ==============================================================================================
 class TestOpeningPeriod:
+
     def test_contains_moment_inside(self):
         period = OpeningPeriod(
             day=date(2014, 2, 6),
@@ -325,7 +319,6 @@ class TestOpeningPeriod:
         assert period.contains(datetime(2014, 2, 6, 5, 59)) is False
 
     def test_end_is_exclusive_at_raw_end_plus_1min(self):
-        # end_time=11:59 → internal end = 12:00 → 12:00 is NOT contained
         period = OpeningPeriod(
             day=date(2014, 2, 6),
             acc_name="TESTACC",
@@ -335,12 +328,12 @@ class TestOpeningPeriod:
         )
         assert period.contains(datetime(2014, 2, 6, 12, 0)) is False
 
-
-# ---------------------------------------------------------------------------
-# active_configuration and active_sectors tests
-# ---------------------------------------------------------------------------
-
+# ==============================================================================================
+# Class: TestActiveConfiguration
+# Description: Groups test cases for testactiveconfiguration.
+# ==============================================================================================
 class TestActiveConfiguration:
+
     def test_conf1_active_at_0900(self, airspace):
         cfg = airspace.active_configuration("TESTACC", datetime(2014, 2, 6, 9, 0))
         assert cfg is not None

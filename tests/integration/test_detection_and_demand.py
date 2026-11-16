@@ -1,4 +1,3 @@
-"""Integration: SO6 -> geometry/activation -> entries -> time-window demand."""
 from datetime import timedelta
 
 import pytest
@@ -10,7 +9,16 @@ from tests.conftest import at
 
 pytestmark = pytest.mark.integration
 
-
+# ==============================================================================================
+# Function: test_detector_respects_schedule_and_flight_levels
+# Description: Verifies detector respects schedule and flight levels.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_detector_respects_schedule_and_flight_levels(synthetic_pipeline):
     entries = synthetic_pipeline["entries"]
     assert {(e.flight_identifier, e.sector_name) for e in entries} == {
@@ -29,7 +37,16 @@ def test_detector_respects_schedule_and_flight_levels(synthetic_pipeline):
         assert entry.exit_time == end
         assert entry.duration_seconds == pytest.approx(600)
 
-
+# ==============================================================================================
+# Function: test_index_and_sliding_demand_agree_at_half_open_boundaries
+# Description: Verifies index and sliding demand agree at half open boundaries.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_index_and_sliding_demand_agree_at_half_open_boundaries(synthetic_pipeline):
     scenario = synthetic_pipeline
     index = EntryWindowIndex(scenario["entries"])
@@ -61,7 +78,16 @@ def test_index_and_sliding_demand_agree_at_half_open_boundaries(synthetic_pipeli
     assert ("CORE", at(11, 15)) not in lookup
     assert [d for d in find_overloads(demands) if d.sector_name == "CORE" and d.window_start == at(10, 30)]
 
-
+# ==============================================================================================
+# Function: test_entry_index_is_order_invariant_and_returns_copies
+# Description: Verifies entry index is order invariant and returns copies.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_entry_index_is_order_invariant_and_returns_copies(synthetic_pipeline):
     entries = synthetic_pipeline["entries"]
     forward = EntryWindowIndex(entries)

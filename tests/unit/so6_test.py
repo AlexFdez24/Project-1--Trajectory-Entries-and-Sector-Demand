@@ -8,7 +8,6 @@ from src.parsers.so6_parser import (
     parse_so6_segments,
 )
 
-
 SO6_LINE_1 = (
     "LEMD_!AACi LEMD UUEE B738 "
     "214700 214738 "
@@ -42,7 +41,16 @@ SO6_SECOND_FLIGHT = (
     "3.852643 0"
 )
 
-
+# ==============================================================================================
+# Function: test_parse_so6_all_20_fields
+# Description: Verifies parse so6 all 20 fields.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_so6_all_20_fields(tmp_path):
     file_path = tmp_path / "test.so6"
     file_path.write_text(SO6_LINE_1 + "\n")
@@ -74,7 +82,16 @@ def test_parse_so6_all_20_fields(tmp_path):
     assert segment.segment_length == pytest.approx(1.558735)
     assert segment.segment_parity_colour == 0
 
-
+# ==============================================================================================
+# Function: test_parse_multiple_so6_segments
+# Description: Verifies parse multiple so6 segments.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_multiple_so6_segments(tmp_path):
     file_path = tmp_path / "test.so6"
 
@@ -92,7 +109,16 @@ def test_parse_multiple_so6_segments(tmp_path):
         == segments[1].flight_identifier
     )
 
-
+# ==============================================================================================
+# Function: test_so6_groups_segments_by_flight
+# Description: Verifies so6 groups segments by flight.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_so6_groups_segments_by_flight(tmp_path):
     file_path = tmp_path / "test.so6"
 
@@ -128,7 +154,16 @@ def test_so6_groups_segments_by_flight(tmp_path):
     assert len(second_flight.segments) == 1
     assert second_flight.segments[0].sequence == 1
 
-
+# ==============================================================================================
+# Function: test_so6_requires_exactly_20_fields
+# Description: Verifies so6 requires exactly 20 fields.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_so6_requires_exactly_20_fields(tmp_path):
     file_path = tmp_path / "invalid.so6"
 
@@ -145,7 +180,16 @@ def test_so6_requires_exactly_20_fields(tmp_path):
     with pytest.raises(ValueError):
         parse_so6_segments(file_path)
 
-
+# ==============================================================================================
+# Function: test_so6_keeps_coordinates_in_minutes
+# Description: Verifies so6 keeps coordinates in minutes.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_so6_keeps_coordinates_in_minutes(tmp_path):
     file_path = tmp_path / "test.so6"
 
@@ -163,6 +207,13 @@ def test_so6_keeps_coordinates_in_minutes(tmp_path):
         -213.650000
     )
 
+# ==============================================================================================
+# Function: test_parse_so6_on_real_project_file
+# Description: Verifies parse so6 on real project file.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_so6_on_real_project_file():
     real_file = Path("data/20160728Initial_initial.so6")
 
@@ -171,10 +222,8 @@ def test_parse_so6_on_real_project_file():
 
     segments = parse_so6_segments(real_file)
 
-    # The real file must contain trajectory segments
     assert len(segments) > 0
 
-    # Check that every segment has all 20 fields correctly parsed
     for segment in segments:
         assert segment.segment_identifier
         assert segment.origin

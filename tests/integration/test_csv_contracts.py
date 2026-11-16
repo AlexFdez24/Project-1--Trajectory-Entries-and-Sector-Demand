@@ -1,4 +1,3 @@
-"""Integration: public exporter interfaces produce machine-readable CSVs."""
 import csv
 
 import pytest
@@ -13,12 +12,31 @@ from tests.conftest import at
 
 pytestmark = pytest.mark.integration
 
-
+# ==============================================================================================
+# Function: csv_rows
+# Description: Provides a test helper for csv rows.
+#
+# Inputs:
+#   path                : Path to the input or output file [Path].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def csv_rows(path):
     with path.open(newline="", encoding="utf-8") as stream:
         return list(csv.DictReader(stream, delimiter=";"))
 
-
+# ==============================================================================================
+# Function: test_entry_export_keeps_date_ids_and_original_stay_length
+# Description: Verifies entry export keeps date ids and original stay length.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_entry_export_keeps_date_ids_and_original_stay_length(synthetic_pipeline, tmp_path):
     entries = synthetic_pipeline["entries"]
     path = export_entries_csv(entries[::-1], tmp_path / "all_entries.csv", include_date=True)
@@ -33,14 +51,34 @@ def test_entry_export_keeps_date_ids_and_original_stay_length(synthetic_pipeline
     ]
     assert all(row["Date"] == "2016-07-28" for row in rows)
 
-
+# ==============================================================================================
+# Function: test_window_entry_export_is_half_open
+# Description: Verifies window entry export is half open.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_window_entry_export_is_half_open(synthetic_pipeline, tmp_path):
     index = EntryWindowIndex(synthetic_pipeline["entries"])
     selected = index.for_sector("CORE", at(10, 30), at(11, 0))
     rows = csv_rows(export_entries_csv(selected, tmp_path / "window_entries.csv", include_date=True))
     assert [row["Trajectory"] for row in rows] == ["2", "3"]
 
-
+# ==============================================================================================
+# Function: test_overview_export_uses_same_rows_as_screen
+# Description: Verifies overview export uses same rows as screen.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_overview_export_uses_same_rows_as_screen(synthetic_pipeline, tmp_path):
     scenario = synthetic_pipeline
     selected = collect_overview_demand_rows(
@@ -55,7 +93,16 @@ def test_overview_export_uses_same_rows_as_screen(synthetic_pipeline, tmp_path):
         "Capacity": "1", "UsagePercent": "200", "Overloaded": "YES",
     }]
 
-
+# ==============================================================================================
+# Function: test_overview_export_preserves_unknown_capacity_without_false_status
+# Description: Verifies overview export preserves unknown capacity without false status.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_overview_export_preserves_unknown_capacity_without_false_status(tmp_path):
     rows = [
         OverviewDemandRow("UNCAPPED", at(10), at(10, 30), 3, None),
@@ -67,14 +114,32 @@ def test_overview_export_preserves_unknown_capacity_without_false_status(tmp_pat
         ("UNCAPPED", "", ""), ("ZERO", "", ""), ("AT_LIMIT", "100", "NO"),
     ]
 
-
+# ==============================================================================================
+# Function: test_capacity_validation_prevents_malformed_rows_from_being_counted
+# Description: Verifies capacity validation prevents malformed rows from being counted.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_capacity_validation_prevents_malformed_rows_from_being_counted(synthetic_pipeline):
     scenario = synthetic_pipeline
     assert scenario["capacities"] == {"CORE": 2, "HIGH": 4}
     assert len(scenario["invalid_capacities"]) == 1
     assert scenario["invalid_capacities"][0]["sector_name"] == "BAD"
 
-
+# ==============================================================================================
+# Function: test_export_handles_empty_demand_collection
+# Description: Verifies export handles empty demand collection.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_export_handles_empty_demand_collection(tmp_path):
     rows = csv_rows(export_demand_csv([], tmp_path / "no_demand.csv", overview_columns=True))
     assert rows == []

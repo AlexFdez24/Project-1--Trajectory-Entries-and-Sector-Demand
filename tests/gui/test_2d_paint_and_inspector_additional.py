@@ -1,9 +1,3 @@
-"""Native Qt offscreen rendering/inspector acceptance contracts.
-
-Runs in a QApplication but does not need OpenGL, internet, files on disk or a
-visible desktop.  Checking painter output is not a replacement for the manual
-macOS/Windows UI acceptance checklist.
-"""
 from __future__ import annotations
 
 import os
@@ -24,13 +18,32 @@ pytestmark = [pytest.mark.gui, pytest.mark.skipif(find_spec("PySide6") is None,
 
 
 @pytest.fixture(scope="module")
+
+# ==============================================================================================
+# Function: qapp
+# Description: Provides a test helper for qapp.
+#
+# Outputs:
+#   return              : Value produced by the helper [Generator].
+# ==============================================================================================
 def qapp():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
     app.processEvents()
 
-
+# ==============================================================================================
+# Function: _render
+# Description: Provides a test helper for render.
+#
+# Inputs:
+#   widget              : Widget used by the test [QWidget].
+#   width               : Width used by the test [int].
+#   height              : Height used by the test [int].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _render(widget, width, height):
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QImage, QPainter, QColor
@@ -44,7 +57,16 @@ def _render(widget, width, height):
     assert not image.isNull()
     return image
 
-
+# ==============================================================================================
+# Function: test_entry_day_chart_renders_empty_and_multi_peak_curve
+# Description: Verifies entry day chart renders empty and multi peak curve.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_entry_day_chart_renders_empty_and_multi_peak_curve(qapp):
     from src.gui.main_window import EntriesDayChart
 
@@ -57,7 +79,6 @@ def test_entry_day_chart_renders_empty_and_multi_peak_curve(qapp):
         chart.set_values([(0, 0), (300, 4), (600, 2), (900, 9), (1439, 1)])
         assert chart.peak_minute == 900 and chart.peak_count == 9
         populated = _render(chart, 740, 108)
-        # A curve must add coloured pixels inside the plot area, not just change metadata.
         differing = 0
         for x in range(50, 680, 8):
             for y in range(12, 80, 7):
@@ -67,7 +88,16 @@ def test_entry_day_chart_renders_empty_and_multi_peak_curve(qapp):
     finally:
         chart.close()
 
-
+# ==============================================================================================
+# Function: test_entry_day_chart_handles_tiny_viewport_without_paint_errors
+# Description: Verifies entry day chart handles tiny viewport without paint errors.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_entry_day_chart_handles_tiny_viewport_without_paint_errors(qapp):
     from src.gui.main_window import EntriesDayChart
     chart = EntriesDayChart()
@@ -79,8 +109,19 @@ def test_entry_day_chart_handles_tiny_viewport_without_paint_errors(qapp):
     finally:
         chart.close()
 
-
 @pytest.mark.parametrize("status", ["normal", "warning", "overloaded"])
+
+# ==============================================================================================
+# Function: test_sector_footprint_draws_real_polygon_and_status_legend
+# Description: Verifies sector footprint draws real polygon and status legend.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#   status              : Status used by the test [str].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_sector_footprint_draws_real_polygon_and_status_legend(qapp, status):
     from PySide6.QtCore import QPointF
     from src.gui.main_window import SectorFootprintPreview
@@ -99,14 +140,22 @@ def test_sector_footprint_draws_real_polygon_and_status_legend(qapp, status):
         assert preview._sector_name == "CORE" and preview._status == status
         assert not preview._shape.isEmpty()
         assert preview._shape.boundingRect().width() == pytest.approx(100)
-        # Exterior + interior rings should be retained, not replaced by bounding box.
         assert preview._shape.elementCount() >= 10
         painted = _render(preview, 310, 150)
         assert painted.pixel(2, 2) != painted.pixel(155, 75)
     finally:
         preview.close()
 
-
+# ==============================================================================================
+# Function: test_sector_footprint_without_polygon_shows_graceful_empty_state
+# Description: Verifies sector footprint without polygon shows graceful empty state.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_sector_footprint_without_polygon_shows_graceful_empty_state(qapp):
     from src.gui.main_window import SectorFootprintPreview
     preview = SectorFootprintPreview()
@@ -122,6 +171,20 @@ def test_sector_footprint_without_polygon_shows_graceful_empty_state(qapp):
 @pytest.mark.parametrize("call_sign, expected_title", [
     ("TST001", "TST001"), ("?", "TST001"), ("", "TST001"),
 ])
+
+# ==============================================================================================
+# Function: test_flight_inspector_builds_real_user_summary_and_routes_to_map
+# Description: Verifies flight inspector builds real user summary and routes to map.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   call_sign           : Call sign used by the test [str].
+#   expected_title      : Expected title used by the test [str].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_flight_inspector_builds_real_user_summary_and_routes_to_map(
     qapp, synthetic_pipeline, call_sign, expected_title,
 ):
@@ -138,7 +201,12 @@ def test_flight_inspector_builds_real_user_summary_and_routes_to_map(
         elementary_sector_names=["CORE"],
     )
 
+# ==============================================================================================
+# Class: MapStub
+# Description: Groups test cases for mapstub.
+# ==============================================================================================
     class MapStub(QWidget):
+
         def __init__(self):
             super().__init__()
             self.set_sectors = Mock()

@@ -1,9 +1,3 @@
-"""User-facing MainWindow workflow tests without real input files or network tiles.
-
-Covers time selection, playback, COS timeline, selection and export contracts.
-Use --run-gui on a Qt desktop. The complete desktop visual acceptance checklist
-(3D GL, cards, macOS/Windows close) remains a separate manual validation.
-"""
 from __future__ import annotations
 
 from datetime import datetime, date, timedelta
@@ -17,16 +11,36 @@ import pytest
 pytestmark = [pytest.mark.gui, pytest.mark.skipif(find_spec('PySide6') is None,
     reason='PySide6 is required for MainWindow tests')]
 
-
 @pytest.fixture
+
+# ==============================================================================================
+# Function: logic
+# Description: Provides a test helper for logic.
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def logic():
     from src.gui.main_window import MainWindow
     return MainWindow
 
-
 @pytest.mark.parametrize(('original', 'step', 'expected'), [
     (12, 5, 10), (17, 5, 15), (59, 15, 60), (1439, 60, 1439), (600, 5, 600)
 ])
+
+# ==============================================================================================
+# Function: test_step_changes_snap_current_time_consistently
+# Description: Verifies step changes snap current time consistently.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   original            : Original used by the test [int].
+#   step                : Step used by the test [int].
+#   expected            : Expected result used for comparison [int].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_step_changes_snap_current_time_consistently(logic, original, step, expected):
     slider = Mock()
     slider.value.return_value = original
@@ -40,11 +54,25 @@ def test_step_changes_snap_current_time_consistently(logic, original, step, expe
     else:
         view.update_time.assert_called_once_with(original)
 
-
 @pytest.mark.parametrize(('minutes', 'step', 'exact', 'expected'), [
     (612, 5, False, 610), (612, 5, True, 612), (1439, 60, False, 1439),
     (0, 5, False, 0), (600, 10, False, 600),
 ])
+
+# ==============================================================================================
+# Function: test_time_label_and_step_snapping_preserve_exact_cos_event_when_requested
+# Description: Verifies time label and step snapping preserve exact cos event when requested.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   minutes             : Minutes used by the test [int].
+#   step                : Step used by the test [int].
+#   exact               : Exact used by the test [bool].
+#   expected            : Expected result used for comparison [int].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_time_label_and_step_snapping_preserve_exact_cos_event_when_requested(logic, minutes, step, exact, expected):
     slider = Mock()
     view = NS(step_input=NS(value=lambda: step), _allow_exact_time=exact,
@@ -59,10 +87,23 @@ def test_time_label_and_step_snapping_preserve_exact_cos_event_when_requested(lo
         slider.setValue.assert_not_called()
     view.refresh_active_sectors.assert_called_once()
 
-
 @pytest.mark.parametrize(('current', 'direction', 'expected'), [
     (0, -1, 0), (0, 1, 5), (1438, 1, 1439), (600, -2, 590)
 ])
+
+# ==============================================================================================
+# Function: test_single_step_navigation_clamps_day_boundaries
+# Description: Verifies single step navigation clamps day boundaries.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   current             : Current used by the test [int].
+#   direction           : Direction used by the test [int].
+#   expected            : Expected result used for comparison [int].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_single_step_navigation_clamps_day_boundaries(logic, current, direction, expected):
     slider = Mock()
     slider.value.return_value = current
@@ -70,11 +111,24 @@ def test_single_step_navigation_clamps_day_boundaries(logic, current, direction,
     logic.change_time(view, direction)
     slider.setValue.assert_called_once_with(expected)
 
-
 @pytest.mark.parametrize(('current', 'step', 'expected'), [
     (0, 5, 5), (1430, 5, 1435), (1435, 5, 0),
     (1380, 30, 1410), (1410, 30, 0),
 ])
+
+# ==============================================================================================
+# Function: test_playback_advances_and_loops_without_changing_selected_date
+# Description: Verifies playback advances and loops without changing selected date.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   current             : Current used by the test [int].
+#   step                : Step used by the test [int].
+#   expected            : Expected result used for comparison [int].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_playback_advances_and_loops_without_changing_selected_date(logic, current, step, expected):
     slider = Mock()
     slider.value.return_value = current
@@ -83,7 +137,16 @@ def test_playback_advances_and_loops_without_changing_selected_date(logic, curre
     logic.advance_playback(view)
     slider.setValue.assert_called_once_with(expected)
 
-
+# ==============================================================================================
+# Function: test_playback_does_not_start_before_valid_entry_index
+# Description: Verifies playback does not start before valid entry index.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_playback_does_not_start_before_valid_entry_index(logic):
     timer = Mock()
     timer.isActive.return_value = False
@@ -91,7 +154,16 @@ def test_playback_does_not_start_before_valid_entry_index(logic):
     logic.toggle_playback(view)
     timer.start.assert_not_called()
 
-
+# ==============================================================================================
+# Function: test_playback_resets_at_day_end_then_stops_and_updates_map
+# Description: Verifies playback resets at day end then stops and updates map.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_playback_resets_at_day_end_then_stops_and_updates_map(logic):
     timer = Mock()
     timer.isActive.return_value = False
@@ -113,18 +185,37 @@ def test_playback_resets_at_day_end_then_stops_and_updates_map(logic):
     timer.stop.assert_called_once()
     view.sector_map.set_playback.assert_called_with(0)
 
-
+# ==============================================================================================
+# Function: test_configuration_change_navigation_stops_playback_and_retains_exact_minute
+# Description: Verifies configuration change navigation stops playback and retains exact minute.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_configuration_change_navigation_stops_playback_and_retains_exact_minute(logic):
     view = NS(stop_playback=Mock(), set_exact_time=Mock())
     logic.jump_to_configuration_change(view, 661)
     view.stop_playback.assert_called_once()
     view.set_exact_time.assert_called_once_with(661)
 
-
+# ==============================================================================================
+# Function: test_exact_time_sets_flag_during_signal_and_always_resets_even_on_error
+# Description: Verifies exact time sets flag during signal and always resets even on error.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_exact_time_sets_flag_during_signal_and_always_resets_even_on_error(logic):
     slider = Mock()
     slider.value.return_value = 600
     view = NS(_allow_exact_time=False, time_slider=slider, update_time=Mock())
+
     def check_flag(value):
         assert view._allow_exact_time is True
     view.update_time.side_effect = check_flag
@@ -135,7 +226,16 @@ def test_exact_time_sets_flag_during_signal_and_always_resets_even_on_error(logi
         logic.set_exact_time(view, 600)
     assert view._allow_exact_time is False
 
-
+# ==============================================================================================
+# Function: test_hotspot_navigation_restores_overview_and_original_exact_window
+# Description: Verifies hotspot navigation restores overview and original exact window.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_hotspot_navigation_restores_overview_and_original_exact_window(logic):
     from PySide6.QtCore import QDate
     start = datetime(2016, 7, 28, 10, 31)
@@ -148,7 +248,16 @@ def test_hotspot_navigation_restores_overview_and_original_exact_window(logic):
     view.select_sector_from_map.assert_called_once_with('CORE')
     view.show_overview_page.assert_called_once()
 
-
+# ==============================================================================================
+# Function: test_source_sector_selection_clears_search_only_if_row_is_hidden
+# Description: Verifies source sector selection clears search only if row is hidden.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_source_sector_selection_clears_search_only_if_row_is_hidden(logic):
     from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QApplication
     app = QApplication.instance() or QApplication([])
@@ -157,12 +266,9 @@ def test_source_sector_selection_clears_search_only_if_row_is_hidden(logic):
         table.setItem(0, 0, QTableWidgetItem('CORE'))
         table.setItem(1, 0, QTableWidgetItem('HIGH'))
         view = NS(sector_table=table, sector_search=Mock())
-        # First exercise a visible row, whose selection is unambiguous.
         logic.select_sector_from_map(view, 'CORE')
         assert table.currentRow() == 0
         view.sector_search.clear.assert_not_called()
-        # A hidden row must trigger the search clear; Qt may elect not to
-        # select a hidden row until the real search/filter signal unhides it.
         table.setRowHidden(1, True)
         logic.select_sector_from_map(view, 'HIGH')
         view.sector_search.clear.assert_called_once()
@@ -174,16 +280,38 @@ def test_source_sector_selection_clears_search_only_if_row_is_hidden(logic):
         table.deleteLater()
         app.processEvents()
 
-
 @pytest.mark.parametrize(('hourly', 'minutes', 'expected'), [
     (40, 30, 20.), (0, 60, 0.), (45, 15, 11.25)
 ])
+
+# ==============================================================================================
+# Function: test_selected_window_capacity_proportional_to_hours
+# Description: Verifies selected window capacity proportional to hours.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   hourly              : Hourly used by the test [int].
+#   minutes             : Minutes used by the test [int].
+#   expected            : Expected result used for comparison [float].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_selected_window_capacity_proportional_to_hours(logic, hourly, minutes, expected):
     view = NS(capacity_by_sector={'CORE': hourly}, window_input=NS(value=lambda: minutes))
     assert logic.window_capacity(view, 'CORE') == pytest.approx(expected)
     assert logic.window_capacity(view, 'MISSING') is None
 
-
+# ==============================================================================================
+# Function: test_empty_map_notice_distinguishes_missing_cos_date_and_sector_level
+# Description: Verifies empty map notice distinguishes missing cos date and sector level.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_empty_map_notice_distinguishes_missing_cos_date_and_sector_level(logic):
     when = datetime(2016, 7, 28, 10)
     view = NS(airspace=object(), selected_datetime=lambda: when,
@@ -207,7 +335,16 @@ def test_empty_map_notice_distinguishes_missing_cos_date_and_sector_level(logic)
     logic.update_overview_empty_message(view)
     view.sector_map.set_empty_message.assert_called_with('No sectors available at FL350')
 
-
+# ==============================================================================================
+# Function: test_empty_map_notice_distinguishes_no_traffic_for_day_from_empty_window
+# Description: Verifies empty map notice distinguishes no traffic for day from empty window.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_empty_map_notice_distinguishes_no_traffic_for_day_from_empty_window(logic):
     when = datetime(2016, 7, 28, 10)
     view = NS(airspace=object(), selected_datetime=lambda: when,
@@ -220,7 +357,17 @@ def test_empty_map_notice_distinguishes_no_traffic_for_day_from_empty_window(log
     logic.update_overview_empty_message(view)
     view.sector_map.set_empty_message.assert_called_with('SO6 traffic exists on this date, but not in the selected time window')
 
-
+# ====================================================================================================
+# Function: test_configuration_timeline_caches_same_inputs_and_counts_unique_minutes
+# Description: Verifies configuration timeline caches same inputs and counts unique minutes.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_configuration_timeline_caches_same_inputs_and_counts_unique_minutes(logic, monkeypatch):
     from src.gui import main_window
     events = [NS(minute=600), NS(minute=600), NS(minute=661)]
@@ -238,7 +385,17 @@ def test_configuration_timeline_caches_same_inputs_and_counts_unique_minutes(log
     assert calculate.call_args.kwargs['centre'] is None
     assert calculate.call_args.kwargs['flight_level'] == 350
 
-
+# ====================================================================================================
+# Function: test_daily_export_sampling_and_selected_window_use_different_time_sets
+# Description: Verifies daily export sampling and selected window use different time sets.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_daily_export_sampling_and_selected_window_use_different_time_sets(logic, monkeypatch):
     from src.gui import main_window
     sampling = Mock(return_value=['00:00', '00:05'])
@@ -257,7 +414,17 @@ def test_daily_export_sampling_and_selected_window_use_different_time_sets(logic
     assert collect.call_args.args[3] == [moment]
     assert collect.call_args.kwargs['centre'] == 'TESTACC'
 
-
+# ====================================================================================================
+# Function: test_export_cancel_does_not_write_file_or_claim_success
+# Description: Verifies export cancel does not write file or claim success.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_export_cancel_does_not_write_file_or_claim_success(logic, monkeypatch):
     from src.gui import main_window
     save = Mock(return_value=('', ''))
@@ -269,7 +436,18 @@ def test_export_cancel_does_not_write_file_or_claim_success(logic, monkeypatch):
     export.assert_not_called()
     view.export_result_status.setText.assert_not_called()
 
-
+# ====================================================================================================
+# Function: test_export_all_entries_includes_date_and_reports_actual_filename
+# Description: Verifies export all entries includes date and reports actual filename.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_export_all_entries_includes_date_and_reports_actual_filename(logic, monkeypatch, tmp_path):
     from src.gui import main_window
     path = tmp_path / 'all_entries.csv'
@@ -284,7 +462,18 @@ def test_export_all_entries_includes_date_and_reports_actual_filename(logic, mon
     assert '2 entries' in view.export_result_status.setText.call_args.args[0]
     assert path.name in view.export_result_status.setText.call_args.args[0]
 
-
+# ====================================================================================================
+# Function: test_window_entry_export_uses_half_open_interval_and_preserves_date
+# Description: Verifies window entry export uses half open interval and preserves date.
+#
+# Inputs:
+#   logic               : Logic used by the test [MainWindow].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_window_entry_export_uses_half_open_interval_and_preserves_date(logic, monkeypatch, tmp_path):
     from src.gui import main_window
     start = datetime(2016, 7, 28, 10)

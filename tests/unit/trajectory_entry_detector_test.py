@@ -24,7 +24,16 @@ from src.services.trajectory_entry_detector import (
     detect_entries,
 )
 
-
+# ==============================================================================================
+# Function: _dummy_header
+# Description: Provides a test helper for dummy header.
+#
+# Inputs:
+#   file_type           : File type used by the test [str].
+#
+# Outputs:
+#   return              : Value produced by the helper [FileHeader].
+# ==============================================================================================
 def _dummy_header(
     file_type: str = "SPC",
 ) -> FileHeader:
@@ -44,7 +53,19 @@ def _dummy_header(
         datasource="TEST",
     )
 
-
+# ==============================================================================================
+# Function: _rect
+# Description: Provides a test helper for rect.
+#
+# Inputs:
+#   lon_min             : Lon min used by the test [float].
+#   lon_max             : Lon max used by the test [float].
+#   lat_min             : Lat min used by the test [float].
+#   lat_max             : Lat max used by the test [float].
+#
+# Outputs:
+#   return              : Value produced by the helper [list[AirspacePoint]].
+# ==============================================================================================
 def _rect(
     lon_min,
     lon_max,
@@ -71,7 +92,17 @@ def _rect(
         ),
     ]
 
-
+# ==============================================================================================
+# Function: _make_airblock
+# Description: Provides a test helper for make airblock.
+#
+# Inputs:
+#   name                : Name used by the test [str].
+#   points              : Points used by the test [list[AirspacePoint]].
+#
+# Outputs:
+#   return              : Value produced by the helper [Airblock].
+# ==============================================================================================
 def _make_airblock(
     name: str,
     points: list[AirspacePoint],
@@ -96,7 +127,26 @@ def _make_airblock(
         points=points,
     )
 
-
+# ==============================================================================================
+# Function: _seg
+# Description: Provides a test helper for seg.
+#
+# Inputs:
+#   call_sign           : Call sign used by the test [str].
+#   flight_identifier   : Flight identifier used by the test [int].
+#   lon_begin           : Lon begin used by the test [float].
+#   lat_begin           : Lat begin used by the test [float].
+#   fl_begin            : Fl begin used by the test [float].
+#   lon_end             : Lon end used by the test [float].
+#   lat_end             : Lat end used by the test [float].
+#   fl_end              : Fl end used by the test [float].
+#   seg_date            : Seg date used by the test [date | None].
+#   t_begin             : T begin used by the test [time | None].
+#   t_end               : T end used by the test [time | None].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _seg(
     *,
     call_sign: str = "TST001",
@@ -134,7 +184,17 @@ def _seg(
         time_end=t_end,
     )
 
-
+# ==============================================================================================
+# Function: _traj
+# Description: Provides a test helper for traj.
+#
+# Inputs:
+#   segments            : Segments used by the test [list[TrajectorySegment]].
+#   flight_identifier   : Flight identifier used by the test [int].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _traj(
     segments,
     flight_identifier: int = 1,
@@ -147,8 +207,15 @@ def _traj(
         segments=segments,
     )
 
-
 @pytest.fixture
+
+# ==============================================================================================
+# Function: airspace
+# Description: Provides a test helper for airspace.
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def airspace():
 
     ab_a1 = _make_airblock(
@@ -336,7 +403,10 @@ def airspace():
         ),
     )
 
-
+# ==============================================================================================
+# Class: TestDetectEntries
+# Description: Groups test cases for testdetectentries.
+# ==============================================================================================
 class TestDetectEntries:
 
     def test_no_trajectories_returns_empty(
@@ -379,14 +449,11 @@ class TestDetectEntries:
 
         assert result == []
 
-
     def test_departure_inside_sector_is_counted(
         self,
         airspace,
     ):
-        # The trajectory starts (departs) inside the sector and ends inside it:
-        # it is a departure (entry at the first point) and an arrival
-        # (exit at the last point).
+
         seg = _seg(
             lon_begin=3.0,
             lat_begin=3.0,
@@ -410,12 +477,11 @@ class TestDetectEntries:
         assert entry.exit_time == datetime(2014, 2, 6, 9, 10)
         assert entry.duration_seconds == pytest.approx(600.0)
 
-
     def test_departure_inside_sector_then_exit(
         self,
         airspace,
     ):
-        # Departs inside the sector and leaves it at lon = 0 (u = 0.5).
+
         seg = _seg(
             lon_begin=5.0,
             lat_begin=5.0,
@@ -438,7 +504,6 @@ class TestDetectEntries:
         assert entry.entry_time == datetime(2014, 2, 6, 9, 0)
         assert entry.exit_time == datetime(2014, 2, 6, 9, 5)
         assert entry.duration_seconds == pytest.approx(300.0)
-
 
     def test_full_crossing_detects_entry_and_exit(
         self,
@@ -496,7 +561,6 @@ class TestDetectEntries:
                 900.0
             )
         )
-
 
     def test_entry_across_multiple_segments(
         self,
@@ -567,13 +631,11 @@ class TestDetectEntries:
             )
         )
 
-
     def test_arrival_inside_sector_is_closed_at_last_point(
         self,
         airspace,
     ):
-        # Enters at lon = 0 (u = 0.5) and the trajectory ends inside the
-        # sector (arrival): the entry is closed at the last point.
+
         seg = _seg(
             lon_begin=-5.0,
             lat_begin=5.0,
@@ -596,7 +658,6 @@ class TestDetectEntries:
         assert entry.entry_time == datetime(2014, 2, 6, 9, 5)
         assert entry.exit_time == datetime(2014, 2, 6, 9, 10)
         assert entry.duration_seconds == pytest.approx(300.0)
-
 
     def test_wrong_flight_level_no_entry(
         self,
@@ -624,7 +685,6 @@ class TestDetectEntries:
         )
 
         assert result == []
-
 
     def test_collapsed_sector_entry(
         self,
@@ -658,7 +718,6 @@ class TestDetectEntries:
             == "CS_1"
         )
 
-
     def test_no_active_sector_no_entry(
         self,
         airspace,
@@ -685,7 +744,6 @@ class TestDetectEntries:
         )
 
         assert result == []
-
 
     def test_minimum_time_filter(
         self,
@@ -714,7 +772,6 @@ class TestDetectEntries:
         )
 
         assert result == []
-
 
     def test_aircraft_inside_when_sector_activates_is_ignored(
         self,
@@ -766,7 +823,6 @@ class TestDetectEntries:
         ]
 
         assert cs_entries == []
-
 
     def test_new_entry_after_activation_is_detected(
         self,
@@ -874,14 +930,11 @@ class TestDetectEntries:
             )
         )
 
-
     def test_entry_is_closed_when_sector_deactivates(
         self,
         airspace,
     ):
-        # CS_1 is open until 20:00. The aircraft enters at 19:59:45 and leaves
-        # the volume at 20:00:10, but the sector closes first: the exit is the
-        # deactivation, 20:00:00.
+
         seg1 = _seg(
             lon_begin=-5.0, lat_begin=8.0, fl_begin=300.0,
             lon_end=5.0, lat_end=8.0, fl_end=300.0,
@@ -902,14 +955,10 @@ class TestDetectEntries:
         assert entry.exit_time == datetime(2014, 2, 6, 20, 0, 0)
         assert entry.duration_seconds == pytest.approx(15.0)
 
-
     def test_sector_split_closes_big_sector_and_ignores_piece(
         self,
         airspace,
     ):
-        # At 20:00 the big sector CS_1 closes and its piece ES_1 opens while
-        # the aircraft is inside it (a split in mid-flight). CS_1 ends at the
-        # deactivation; ES_1 gets no entry because no border was crossed.
         seg1 = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0, lat_end=5.0, fl_end=100.0,
@@ -929,14 +978,10 @@ class TestDetectEntries:
         assert cs_entries[0].exit_time == datetime(2014, 2, 6, 20, 0, 0)
         assert [e for e in result if e.sector_name == "ES_1"] == []
 
-
     def test_no_new_entry_when_sector_reopens_with_aircraft_inside(
         self,
         airspace,
     ):
-        # ES_1 is open until 12:00 and again from 20:00. The aircraft enters at
-        # 11:59:45 and is still inside when ES_1 opens again: one entry only,
-        # cut at 12:00, and nothing when the sector reopens.
         seg1 = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0, lat_end=5.0, fl_end=100.0,
@@ -960,14 +1005,10 @@ class TestDetectEntries:
         assert es_entries[0].entry_time == datetime(2014, 2, 6, 11, 59, 45)
         assert es_entries[0].exit_time == datetime(2014, 2, 6, 12, 0, 0)
 
-
     def test_reentry_is_not_merged_across_a_deactivation(
         self,
         airspace,
     ):
-        # Two visits to ES_1, one before it closes at 12:00 and one after it
-        # opens again at 20:00. Even with a huge re-entry time they stay as
-        # two entries, because they belong to different open periods.
         seg1 = _seg(
             lon_begin=-5.0, lat_begin=5.0, fl_begin=100.0,
             lon_end=5.0, lat_end=5.0, fl_end=100.0,
@@ -1003,7 +1044,6 @@ class TestDetectEntries:
         assert es_entries[0].entry_time == datetime(2014, 2, 6, 11, 59, 45)
         assert es_entries[0].exit_time == datetime(2014, 2, 6, 11, 59, 55)
         assert es_entries[1].entry_time == datetime(2014, 2, 6, 20, 0, 6)
-
 
     def test_multiple_flights(
         self,
@@ -1070,7 +1110,6 @@ class TestDetectEntries:
             2,
         }
 
-
     def test_entry_returns_entry_object(
         self,
         airspace,
@@ -1107,9 +1146,6 @@ class TestDetectEntries:
         self,
         airspace,
     ):
-        # The first segment ends exactly on the western edge of ES_1
-        # (lon = 0). Its intersection with the sector is a single point,
-        # so the aircraft only enters at the start of the second segment.
         seg1 = _seg(
             lon_begin=-5.0,
             lat_begin=5.0,
@@ -1141,14 +1177,10 @@ class TestDetectEntries:
         assert result[0].entry_time == datetime(2014, 2, 6, 9, 5)
         assert result[0].exit_time == datetime(2014, 2, 6, 9, 20)
 
-
     def test_entry_when_descent_reaches_top_level_at_waypoint(
         self,
         airspace,
     ):
-        # The first segment descends from FL300 and reaches the top of
-        # ES_1 (FL245) exactly at its last point. The aircraft is inside
-        # from the start of the second segment.
         seg1 = _seg(
             lon_begin=2.0,
             lat_begin=5.0,

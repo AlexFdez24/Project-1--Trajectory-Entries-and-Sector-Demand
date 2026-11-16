@@ -1,10 +1,3 @@
-"""Contract and optional golden regression against the project's supplied files.
-
-The golden entry count was independently measured with the current code and
-supplied 28 July 2016 data using minimum=30s and reentry=60s.  This is a
-regression baseline, not a claim of agreement with an unavailable professor's
-reference output.
-"""
 from pathlib import Path
 
 import pytest
@@ -19,12 +12,27 @@ pytestmark = [pytest.mark.system, pytest.mark.real_data]
 DATA = Path(__file__).resolve().parents[2] / "data"
 AIRSPACE_FILES = ["sectors_1608.are", "sectors_1608.sls", "Airspace_1608.spc", "Configuration_1608.cfg", "OpeningScheme_1608.cos"]
 
-
+# ==============================================================================================
+# Function: _require_files
+# Description: Provides a test helper for require files.
+#
+# Inputs:
+#   names               : Names used by the test [str].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _require_files(*names: str):
     if not all((DATA / name).exists() for name in names):
         pytest.skip("The optional example data/ files are not available")
 
-
+# ==============================================================================================
+# Function: _load
+# Description: Provides a test helper for load.
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _load():
     return load_airspace(
         DATA / AIRSPACE_FILES[0], DATA / AIRSPACE_FILES[1],
@@ -32,7 +40,13 @@ def _load():
         DATA / AIRSPACE_FILES[4], acc_filter=parse_accs(DATA / "accs.txt"),
     )
 
-
+# ==============================================================================================
+# Function: test_supplied_airspace_can_be_built_without_unresolved_references
+# Description: Verifies supplied airspace can be built without unresolved references.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_supplied_airspace_can_be_built_without_unresolved_references():
     _require_files(*AIRSPACE_FILES, "accs.txt", "capacity_sector_level.csv")
     airspace = _load()
@@ -44,8 +58,15 @@ def test_supplied_airspace_can_be_built_without_unresolved_references():
     assert capacities
     assert isinstance(invalid, list)
 
-
 @pytest.mark.slow
+
+# ==============================================================================================
+# Function: test_20160728_full_so6_entry_count_regression
+# Description: Verifies 20160728 full so6 entry count regression.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_20160728_full_so6_entry_count_regression():
     _require_files(*AIRSPACE_FILES, "accs.txt", "20160728Initial_initial.so6")
     airspace = _load()

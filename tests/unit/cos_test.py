@@ -12,7 +12,16 @@ COS_CONTENT = """#;OPENING_SCHEME;1;383;20140206;20140305;16556;EAR_P
 06/02/2014;EBBUCTA;05:40;06:19;CE2W2H;E
 """
 
-
+# ==============================================================================================
+# Function: test_parse_cos_header
+# Description: Verifies parse cos header.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_cos_header(tmp_path):
     file_path = tmp_path / "test.cos"
     file_path.write_text(COS_CONTENT)
@@ -29,7 +38,16 @@ def test_parse_cos_header(tmp_path):
     assert header.number_of_records == 16556
     assert header.datasource == "EAR_P"
 
-
+# ==============================================================================================
+# Function: test_parse_cos_records
+# Description: Verifies parse cos records.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_cos_records(tmp_path):
     file_path = tmp_path / "test.cos"
     file_path.write_text(COS_CONTENT)
@@ -54,7 +72,16 @@ def test_parse_cos_records(tmp_path):
     assert last.end_time == time(6, 19)
     assert last.configuration_name == "CE2W2H"
 
-
+# ==============================================================================================
+# Function: test_cos_invalid_date
+# Description: Verifies cos invalid date.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_cos_invalid_date(tmp_path):
     content = """#;OPENING_SCHEME;1;383;20140206;20140305;1;EAR_P
 INVALID_DATE;BIRDCTA;00:00;23:59;CONF1;E
@@ -66,6 +93,13 @@ INVALID_DATE;BIRDCTA;00:00;23:59;CONF1;E
     with pytest.raises(ValueError):
         parse_cos(file_path)
 
+# ==============================================================================================
+# Function: test_parse_cos_on_real_project_file
+# Description: Verifies parse cos on real project file.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_cos_on_real_project_file():
     real_file = Path("data/OpeningScheme_1608.cos")
 
@@ -74,10 +108,8 @@ def test_parse_cos_on_real_project_file():
 
     result = parse_cos(real_file)
 
-    # The real file has no header
     assert result.header is None
 
-    # It must contain records
     assert len(result.records) > 0
 
     for record in result.records:

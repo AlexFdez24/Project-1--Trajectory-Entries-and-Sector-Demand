@@ -1,8 +1,3 @@
-"""Qt-only vertical-section behaviour (no OpenGL context required).
-
-Opt-in: python -m pytest tests/gui --run-gui -v
-Each assertion checks a user-observable or geometric contract, not imports alone.
-"""
 from __future__ import annotations
 
 import os
@@ -17,28 +12,72 @@ if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.env
 
 pytestmark = [pytest.mark.gui, pytest.mark.skipif(find_spec('PySide6') is None, reason='PySide6 unavailable')]
 
-
 @pytest.fixture(scope='module')
+
+# ==============================================================================================
+# Function: qapp
+# Description: Provides a test helper for qapp.
+#
+# Outputs:
+#   return              : Value produced by the helper [Generator].
+# ==============================================================================================
 def qapp():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
     app.processEvents()
 
-
+# ==============================================================================================
+# Function: sector
+# Description: Provides a test helper for sector.
+#
+# Inputs:
+#   name                : Name used by the test [str].
+#   d0                  : D0 used by the test [float].
+#   d1                  : D1 used by the test [float].
+#   low                 : Low used by the test [int].
+#   high                : High used by the test [int].
+#   primary             : Primary used by the test [bool].
+#   selected            : Selected used by the test [bool].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def sector(name='CORE', *, d0=10, d1=60, low=200, high=400, primary=True, selected=False):
     from src.gui.section_view import SectionSector
     return SectionSector(name, d0, d1, low, high, '#93c5fd', .6, '#2563eb', '#000000', primary, selected, 'FL200–400')
 
-
 @pytest.mark.parametrize(('span', 'ticks', 'expected'), [
     (0, 5, 1.0), (17, 4, 5.0), (50, 5, 10.0), (160, 4, 50.0), (1000, 10, 100.0),
 ])
+
+# ==============================================================================================
+# Function: test_axis_tick_spacing_is_human_readable
+# Description: Verifies axis tick spacing is human readable.
+#
+# Inputs:
+#   span                : Span used by the test [int].
+#   ticks               : Ticks used by the test [int].
+#   expected            : Expected result used for comparison [float].
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_axis_tick_spacing_is_human_readable(span, ticks, expected, qapp):
     from src.gui.section_view import _nice_step
     assert _nice_step(span, ticks) == expected
 
-
+# ==============================================================================================
+# Function: test_section_data_defaults_do_not_share_mutable_state
+# Description: Verifies section data defaults do not share mutable state.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_section_data_defaults_do_not_share_mutable_state(qapp):
     from src.gui.section_view import SectionData
     first, second = SectionData(), SectionData()
@@ -47,7 +86,16 @@ def test_section_data_defaults_do_not_share_mutable_state(qapp):
     assert not second.sectors
     assert second.aircraft.shape == (0, 2)
 
-
+# ==============================================================================================
+# Function: test_plot_coordinates_are_monotonic_and_respect_flight_levels
+# Description: Verifies plot coordinates are monotonic and respect flight levels.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_plot_coordinates_are_monotonic_and_respect_flight_levels(qapp):
     from src.gui.section_view import _ProfileCanvas, SectionData
     canvas = _ProfileCanvas()
@@ -64,7 +112,16 @@ def test_plot_coordinates_are_monotonic_and_respect_flight_levels(qapp):
     finally:
         canvas.close()
 
-
+# ==============================================================================================
+# Function: test_hit_test_prioritises_primary_and_selected_sectors
+# Description: Verifies hit test prioritises primary and selected sectors.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_hit_test_prioritises_primary_and_selected_sectors(qapp):
     from src.gui.section_view import _ProfileCanvas, SectionData
     from PySide6.QtCore import QPointF
@@ -81,7 +138,16 @@ def test_hit_test_prioritises_primary_and_selected_sectors(qapp):
     finally:
         canvas.close()
 
-
+# ==============================================================================================
+# Function: test_section_panel_summary_and_controls
+# Description: Verifies section panel summary and controls.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_section_panel_summary_and_controls(qapp):
     from src.gui.section_view import SectionData, SectionProfileView
     panel = SectionProfileView()
@@ -97,13 +163,13 @@ def test_section_panel_summary_and_controls(qapp):
         panel.set_data(SectionData(length=80, sectors=[sector('CORE'), sector('CORE', d0=65, d1=70)],
                                    aircraft=np.array([[25., 300.]]), time_text='10:30'))
         assert '80 NM' in panel.summary.text()
-        assert '1 sectors' in panel.summary.text()  # Distinct names, not rectangles
+        assert '1 sectors' in panel.summary.text()
         assert '1 aircraft' in panel.summary.text()
         assert '10:30' in panel.summary.text()
         panel.expand_button.setChecked(True)
         assert events['expanded'] == [True]
         panel.set_button_checked(panel.expand_button, False)
-        assert events['expanded'] == [True]  # Programmatic reset is silent
+        assert events['expanded'] == [True]
         panel.window_button.setChecked(True)
         assert events['window'] == [True]
         from PySide6.QtWidgets import QPushButton
@@ -113,10 +179,18 @@ def test_section_panel_summary_and_controls(qapp):
     finally:
         panel.close()
 
-
+# ==============================================================================================
+# Function: test_section_canvas_paints_real_traffic_and_sector_without_error
+# Description: Verifies section canvas paints real traffic and sector without error.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_section_canvas_paints_real_traffic_and_sector_without_error(qapp):
     from PySide6.QtCore import QPoint
-    """Exercise the real QPainter path with a primary + context volume and traffic."""
     from PySide6.QtGui import QImage, QPainter, QColor
     from src.gui.section_view import _ProfileCanvas, SectionData
     canvas = _ProfileCanvas()
@@ -145,7 +219,16 @@ def test_section_canvas_paints_real_traffic_and_sector_without_error(qapp):
     finally:
         canvas.close()
 
-
+# ==============================================================================================
+# Function: test_separate_section_window_emits_closed_signal
+# Description: Verifies separate section window emits closed signal.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_separate_section_window_emits_closed_signal(qapp):
     from src.gui.section_view import SectionWindow
     window = SectionWindow()

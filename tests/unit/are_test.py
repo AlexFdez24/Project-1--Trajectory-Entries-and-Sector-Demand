@@ -22,7 +22,16 @@ ARE_CONTENT = """14 2799 925 0 0 660 0 0 0 0 0 0 0 0 LJ
 2799 925
 """
 
-
+# ==============================================================================================
+# Function: test_parse_are
+# Description: Verifies parse are.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_are(tmp_path):
     file_path = tmp_path / "test.are"
     file_path.write_text(ARE_CONTENT)
@@ -70,7 +79,16 @@ def test_parse_are(tmp_path):
 
     assert airblock.points == expected_points
 
-
+# ==============================================================================================
+# Function: test_are_multiple_airblocks
+# Description: Verifies are multiple airblocks.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_are_multiple_airblocks(tmp_path):
     content = """4 100 200 0 100 200 0 0 0 0 0 0 0 0 A1
 0 0
@@ -95,7 +113,16 @@ def test_are_multiple_airblocks(tmp_path):
     assert airblocks[0].bottom_level == 100
     assert airblocks[1].bottom_level == 200
 
-
+# ==============================================================================================
+# Function: test_are_invalid_header
+# Description: Verifies are invalid header.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_are_invalid_header(tmp_path):
     file_path = tmp_path / "invalid.are"
     file_path.write_text("14 2799 925 0 0 660\n")
@@ -103,7 +130,16 @@ def test_are_invalid_header(tmp_path):
     with pytest.raises(ValueError):
         parse_are(file_path)
 
-
+# ==============================================================================================
+# Function: test_are_missing_points
+# Description: Verifies are missing points.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_are_missing_points(tmp_path):
     file_path = tmp_path / "invalid.are"
 
@@ -117,7 +153,13 @@ def test_are_missing_points(tmp_path):
     with pytest.raises(ValueError):
         parse_are(file_path)
 
-
+# ==============================================================================================
+# Function: test_parse_are_on_real_project_file
+# Description: Verifies parse are on real project file.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_are_on_real_project_file():
     real_file = Path("data/sectors_1608.are")
 

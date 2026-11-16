@@ -1,9 +1,3 @@
-"""3D scene assembly, sector lifecycle and rendered-data contract tests.
-
-No GPU or OSM request is needed.  OpenGL items are replaced with recording
-objects, while the actual application methods are called.  These tests do NOT
-claim that a GPU renders the final pixels correctly; that remains manual QA.
-"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -23,18 +17,27 @@ pytestmark = [
     ),
 ]
 
-
 @pytest.fixture(scope="module")
+
+# ==============================================================================================
+# Function: qapp
+# Description: Provides a test helper for qapp.
+#
+# Outputs:
+#   return              : Value produced by the helper [Generator].
+# ==============================================================================================
 def qapp():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
     app.processEvents()
 
-
+# ==============================================================================================
+# Class: RecordingItem
+# Description: Groups test cases for recordingitem.
+# ==============================================================================================
 class RecordingItem:
-    """The smallest GL-item test double: no native context or network."""
-
+    
     def __init__(self, *args, **kwargs):
         self.options = kwargs
         self.visible = None
@@ -50,8 +53,6 @@ class RecordingItem:
         self.visible = value
 
     def setData(self, *args, **kwargs):
-        # GLImageItem.setData(image) accepts a positional image, while other
-        # OpenGL items use named data arguments. Support both API forms.
         self.data = {"data": args[0], **kwargs} if args else kwargs
 
     def setMeshData(self, **kwargs):
@@ -66,7 +67,17 @@ class RecordingItem:
     def translate(self, *args):
         self.transform_actions.append(("translate", args))
 
-
+# ====================================================================================================
+# Function: _fake_gl
+# Description: Provides a test helper for fake gl.
+#
+# Inputs:
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#   module              : Module used by the test [Module].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ====================================================================================================
 def _fake_gl(monkeypatch, module):
     gl = NS(
         MeshData=lambda **kwargs: NS(**kwargs),
@@ -78,9 +89,17 @@ def _fake_gl(monkeypatch, module):
     monkeypatch.setattr(module, "gl", gl, raising=False)
     return gl
 
-
+# ====================================================================================================
+# Function: test_build_scene_registers_complete_layer_stack_without_native_gl
+# Description: Verifies build scene registers complete layer stack without native gl.
+#
+# Inputs:
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_build_scene_registers_complete_layer_stack_without_native_gl(monkeypatch):
-    """All scene layers must have a retained item and an intentional depth."""
     import src.gui.gui_3d as module
 
     _fake_gl(monkeypatch, module)
@@ -111,20 +130,32 @@ def test_build_scene_registers_complete_layer_stack_without_native_gl(monkeypatc
         )
     }
 
-
+# ====================================================================================================
+# Function: test_3d_constructor_sets_initial_state_without_creating_a_gpu_surface
+# Description: Verifies 3d constructor sets initial state without creating a gpu surface.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_3d_constructor_sets_initial_state_without_creating_a_gpu_surface(qapp, monkeypatch):
-    """Regression for 3D initialization/lifecycle without requiring a GL context."""
     import src.gui.gui_3d as module
 
     canvas = Mock()
     canvas.camera_changed = NS(connect=Mock())
+
     def make_canvas(self):
         self.canvas = canvas
         self.section_window = None
+
     def make_scene(self):
         self.terrain_wide_item = RecordingItem()
         self.terrain_item = RecordingItem()
     tiles = []
+
     def make_tiles(*args):
         obj = NS(changed=NS(connect=Mock()), shutdown=Mock())
         tiles.append(obj)
@@ -153,12 +184,21 @@ def test_3d_constructor_sets_initial_state_without_creating_a_gpu_surface(qapp, 
         widget.deleteLater()
         qapp.processEvents()
 
-
+# ====================================================================================================
+# Function: test_updating_3d_sectors_creates_only_changed_items_and_keeps_camera_fit
+# Description: Verifies updating 3d sectors creates only changed items and keeps camera fit.
+#
+# Inputs:
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_updating_3d_sectors_creates_only_changed_items_and_keeps_camera_fit(monkeypatch):
-    """Same geometry must not recreate meshes or reset user camera on each step."""
     import src.gui.gui_3d as module
 
     _fake_gl(monkeypatch, module)
+
     def make_geometry(name, bounds):
         return NS(
             bounds=bounds, display_top_level=400,
@@ -197,9 +237,14 @@ def test_updating_3d_sectors_creates_only_changed_items_and_keeps_camera_fit(mon
     assert view.canvas.removeItem.call_count == 2
     assert view.fit_camera.call_count == 1
 
-
+# ================================================================================================
+# Function: test_updating_3d_sector_colors_changes_mesh_and_outline_when_selection_changes
+# Description: Verifies updating 3d sector colors changes mesh and outline when selection changes.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ================================================================================================
 def test_updating_3d_sector_colors_changes_mesh_and_outline_when_selection_changes():
-    """Overload/selection styling is pushed into GL buffers, not just state."""
     import src.gui.gui_3d as module
 
     mesh_data = Mock()
@@ -227,13 +272,19 @@ def test_updating_3d_sector_colors_changes_mesh_and_outline_when_selection_chang
     assert not np.array_equal(selected_color, unselected_color)
     assert mesh_item.setDepthValue.call_count == 2
 
-
+# ==============================================================================================
+# Function: test_3d_terrain_refresh_follows_visible_ground_samples_and_clips_bounds
+# Description: Verifies 3d terrain refresh follows visible ground samples and clips bounds.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_terrain_refresh_follows_visible_ground_samples_and_clips_bounds():
-    """Panning/zooming updates the requested tile envelope, without fetching tiles."""
     import src.gui.gui_3d as module
     from src.services.scene_3d import SceneProjection
 
     projection = SceneProjection(0, 0)
+
     def ray(point):
         return np.array([point.x() / 10, point.y() / 10, 100.]), np.array([0., 0., -1.])
     terrain = NS(request=Mock())
@@ -247,15 +298,20 @@ def test_3d_terrain_refresh_follows_visible_ground_samples_and_clips_bounds():
     terrain.request.assert_called_once()
     left, top, right, bottom = terrain.request.call_args.args
     assert all(np.isfinite([left, top, right, bottom]))
-    assert left < right and top < bottom  # Mercator origin is top-left
+    assert left < right and top < bottom
 
     view.terrain_input = NS(isChecked=lambda: False)
     module.SectorMap3DView.refresh_visible_terrain(view)
-    terrain.request.assert_called_once()  # layer disabled => no further request
+    terrain.request.assert_called_once()
 
-
+# ==============================================================================================
+# Function: test_ground_geometry_refresh_is_cached_until_region_or_layer_changes
+# Description: Verifies ground geometry refresh is cached until region or layer changes.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_ground_geometry_refresh_is_cached_until_region_or_layer_changes():
-    """Graticule and footprint are recalculated only on meaningful changes."""
     import src.gui.gui_3d as module
     from src.services.scene_3d import SceneProjection
 
@@ -282,14 +338,19 @@ def test_ground_geometry_refresh_is_cached_until_region_or_layer_changes():
     module.SectorMap3DView.update_ground(view)
     assert view.update_terrain_texture.call_count == 1
     view.terrain_input = NS(isChecked=lambda: True)
-    # Run with no network: catch only the OSM request wiring.
     view.terrain_wide = NS(request=Mock())
     view.refresh_visible_terrain = Mock()
     module.SectorMap3DView.update_ground(view)
     view.terrain_wide.request.assert_called_once()
     assert view.update_terrain_texture.call_count == 2
 
-
+# ==============================================================================================
+# Function: test_3d_level_plane_reuses_sector_footprint_for_cut_at_selected_fl
+# Description: Verifies 3d level plane reuses sector footprint for cut at selected fl.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_level_plane_reuses_sector_footprint_for_cut_at_selected_fl():
     import src.gui.gui_3d as module
 
@@ -313,7 +374,13 @@ def test_3d_level_plane_reuses_sector_footprint_for_cut_at_selected_fl():
     module.SectorMap3DView.update_level_plane(view)
     assert plane.visible is False and cut_item.visible is False
 
-
+# ==============================================================================================
+# Function: test_section_profile_receives_only_corridor_aircraft_and_selected_sector
+# Description: Verifies section profile receives only corridor aircraft and selected sector.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_section_profile_receives_only_corridor_aircraft_and_selected_sector():
     import src.gui.gui_3d as module
     from src.services.scene_3d import SectionLine
@@ -348,9 +415,17 @@ def test_section_profile_receives_only_corridor_aircraft_and_selected_sector():
     assert data.time_text == "10:30"
     assert len(data.markers) == 1
 
-
+# ==============================================================================================
+# Function: test_3d_traffic_snapshot_and_entry_path_use_real_synthetic_flights
+# Description: Verifies 3d traffic snapshot and entry path use real synthetic flights.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_traffic_snapshot_and_entry_path_use_real_synthetic_flights(synthetic_pipeline):
-    """Positions, window highlights, trails and section markers agree with SO6."""
     import src.gui.gui_3d as module
     from src.services.scene_3d import SceneProjection, TrafficIndex
     from tests.conftest import at
@@ -385,14 +460,14 @@ def test_3d_traffic_snapshot_and_entry_path_use_real_synthetic_flights(synthetic
     assert view.traffic_count >= 1
     assert view.section_traffic is not None
     assert len(view.section_traffic[0]) >= view.traffic_count
-    assert any(view.section_traffic[3])  # selected flight highlighted
+    assert any(view.section_traffic[3])
     assert item_traffic.setData.call_count == 1
     assert "pos" in item_traffic.setData.call_args.kwargs
 
     module.SectorMap3DView.update_flights(view)
     assert view.flight_count == 1
     assert view.section_paths
-    assert len(view.section_markers) == 2  # confirmed entry and end of stay
+    assert len(view.section_markers) == 2
     assert item_path.setData.call_count == 1
     assert item_inside.setData.call_count == 1
     assert item_markers.setData.call_count == 1
@@ -406,9 +481,17 @@ def test_3d_traffic_snapshot_and_entry_path_use_real_synthetic_flights(synthetic
     for item in (item_path, item_inside, item_markers):
         item.setVisible.assert_called_with(False)
 
-
+# ==============================================================================================
+# Function: test_terrain_layer_uses_correct_image_orientation_and_version_cache
+# Description: Verifies terrain layer uses correct image orientation and version cache.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_terrain_layer_uses_correct_image_orientation_and_version_cache(qapp):
-    """Tile pixel array is north-up in QImage but GL expects south-up; cache avoids churn."""
     from PySide6.QtGui import QImage, QColor
     import src.gui.gui_3d as module
     from src.services.scene_3d import SceneProjection
@@ -429,13 +512,12 @@ def test_terrain_layer_uses_correct_image_orientation_and_version_cache(qapp):
     assert item.visible is True
     data = item.data["data"]
     assert data.shape == (3, 2, 4)
-    # North pixel (red) must be the second Y coordinate in GL data.
     assert data[0, 1, 0] == 255
     assert data[0, 0, 2] == 255
     assert view.terrain_versions[id(tiles)] == 5
     first = item.data
     module.SectorMap3DView.update_terrain_layer(view, tiles, item)
-    assert item.data is first  # unchanged version skips texture upload
+    assert item.data is first
     tiles.version = 6
     module.SectorMap3DView.update_terrain_layer(view, tiles, item)
     assert view.terrain_versions[id(tiles)] == 6
@@ -443,13 +525,32 @@ def test_terrain_layer_uses_correct_image_orientation_and_version_cache(qapp):
     module.SectorMap3DView.update_terrain_layer(view, tiles, item)
     assert item.visible is False
 
-
+# ==============================================================================================
+# Function: test_3d_controls_build_with_real_qt_signals_but_without_gpu
+# Description: Verifies 3d controls build with real qt signals but without gpu.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_controls_build_with_real_qt_signals_but_without_gpu(qapp, monkeypatch):
-    """Native options/layout smoke test; substitute only the GL canvas and tiles."""
     from PySide6.QtCore import QPointF, Signal
     from PySide6.QtWidgets import QWidget
     import src.gui.gui_3d as module
 
+# ==============================================================================================
+# Class: DummyCanvas
+# Description: Groups test cases for dummycanvas.
+#
+# Attributes:
+#   clicked             : Clicked value used by the tests [Signal].
+#   hovered             : Hovered value used by the tests [Signal].
+#   left                : Left value used by the tests [Signal].
+#   camera_changed      : Camera changed value used by the tests [Signal].
+# ==============================================================================================
     class DummyCanvas(QWidget):
         clicked = Signal(QPointF)
         hovered = Signal(QPointF)
@@ -459,11 +560,26 @@ def test_3d_controls_build_with_real_qt_signals_but_without_gpu(qapp, monkeypatc
         def isValid(self):
             return False
 
+# ==============================================================================================
+# Class: DummyTiles
+# Description: Groups test cases for dummytiles.
+# ==============================================================================================
     class DummyTiles:
+
         def __init__(self, *args):
             self.changed = NS(connect=Mock())
             self.shutdown = Mock()
 
+# ==============================================================================================
+# Function: scene_without_gpu
+# Description: Provides a test helper for scene without gpu.
+#
+# Inputs:
+#   widget              : Widget used by the test [QWidget].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
     def scene_without_gpu(widget):
         widget.terrain_wide_item = RecordingItem()
         widget.terrain_item = RecordingItem()

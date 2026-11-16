@@ -1,7 +1,3 @@
-"""Integration: parsed sector volumes/SO6 are usable by the 3D and section services.
-
-These tests validate the graphical *data model*, not the OpenGL widget itself.
-"""
 import numpy as np
 import pytest
 
@@ -13,7 +9,16 @@ from tests.conftest import at
 
 pytestmark = pytest.mark.integration
 
-
+# ==============================================================================================
+# Function: test_linked_sector_volumes_generate_renderable_3d_mesh
+# Description: Verifies linked sector volumes generate renderable 3d mesh.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_linked_sector_volumes_generate_renderable_3d_mesh(synthetic_pipeline):
     sector = synthetic_pipeline["airspace"].operational_sector("CORE")
     projection = SceneProjection(5, 5)
@@ -30,7 +35,16 @@ def test_linked_sector_volumes_generate_renderable_3d_mesh(synthetic_pipeline):
     assert mesh.faces.max() < len(mesh.vertices)
     assert np.isfinite(mesh.vertices).all()
 
-
+# ==============================================================================================
+# Function: test_section_of_real_operational_footprint_has_exact_flight_level_bounds
+# Description: Verifies section of real operational footprint has exact flight level bounds.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_section_of_real_operational_footprint_has_exact_flight_level_bounds(synthetic_pipeline):
     sector = synthetic_pipeline["airspace"].operational_sector("CORE")
     projection = SceneProjection(5, 5)
@@ -44,7 +58,16 @@ def test_section_of_real_operational_footprint_has_exact_flight_level_bounds(syn
     assert d1 == pytest.approx(1 + x1 - x0)
     assert (low, high) == (100, 400)
 
-
+# ==============================================================================================
+# Function: test_rendered_traffic_snapshot_matches_detected_flight_entry
+# Description: Verifies rendered traffic snapshot matches detected flight entry.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_rendered_traffic_snapshot_matches_detected_flight_entry(synthetic_pipeline):
     data = synthetic_pipeline
     index = TrafficIndex(data["trajectories"])
@@ -58,7 +81,16 @@ def test_rendered_traffic_snapshot_matches_detected_flight_entry(synthetic_pipel
     assert snapshot.flight_level[offset] == pytest.approx(300)
     assert index.position(1, at(10, 20))[0] == pytest.approx(10)
 
-
+# ==============================================================================================
+# Function: test_3d_picking_discriminates_vertical_sectors_in_same_footprint
+# Description: Verifies 3d picking discriminates vertical sectors in same footprint.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_picking_discriminates_vertical_sectors_in_same_footprint(synthetic_pipeline):
     airspace = synthetic_pipeline["airspace"]
     projection = SceneProjection(5, 5)

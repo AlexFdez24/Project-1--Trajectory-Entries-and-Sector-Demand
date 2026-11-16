@@ -4,7 +4,13 @@ from pathlib import Path
 from src.parsers.csv_parser import read_capacities_from_csv
 from src.models.capacity import Capacity
 
-
+# ==============================================================================================
+# Function: test_read_real_csv_file
+# Description: Verifies read real csv file.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_read_real_csv_file():
     real_file = Path("data/capacity_sector_level.csv")
 
@@ -15,13 +21,10 @@ def test_read_real_csv_file():
         str(real_file)
     )
 
-    # The real file must contain valid capacities
     assert len(valid_capacities) > 0
 
-    # Invalid records must always be returned as a list
     assert isinstance(invalid_records, list)
 
-    # Check all valid records
     for capacity in valid_capacities:
         assert isinstance(capacity, Capacity)
         assert capacity.sector_name
@@ -30,12 +33,32 @@ def test_read_real_csv_file():
         assert isinstance(capacity.hourly_capacity, int)
         assert capacity.hourly_capacity >= 0
 
+# ==============================================================================================
+# Function: _write
+# Description: Provides a test helper for write.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#   text                : Text used by the test [str].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _write(tmp_path, text):
     path = tmp_path / "cap.csv"
     path.write_text(text, encoding="utf-8")
     return str(path)
 
-
+# ==============================================================================================
+# Function: test_zero_negative_empty_and_malformed_are_invalid
+# Description: Verifies zero negative empty and malformed are invalid.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_zero_negative_empty_and_malformed_are_invalid(tmp_path):
     path = _write(
         tmp_path,

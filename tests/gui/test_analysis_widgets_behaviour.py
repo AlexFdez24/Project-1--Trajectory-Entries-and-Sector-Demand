@@ -1,7 +1,3 @@
-"""Qt analysis views: COS markers, hotspot rows and user navigation.
-
-Requires --run-gui. Uses deterministic synthetic domain data; no network or GL.
-"""
 from __future__ import annotations
 
 import os
@@ -15,15 +11,31 @@ if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.env
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 pytestmark = [pytest.mark.gui, pytest.mark.skipif(find_spec('PySide6') is None, reason='PySide6 unavailable')]
 
-
 @pytest.fixture(scope='module')
+
+# ==============================================================================================
+# Function: qapp
+# Description: Provides a test helper for qapp.
+#
+# Outputs:
+#   return              : Value produced by the helper [Generator].
+# ==============================================================================================
 def qapp():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
     app.processEvents()
 
-
+# ==============================================================================================
+# Function: test_cos_timeline_groups_events_and_snaps_to_nearest_marker
+# Description: Verifies cos timeline groups events and snaps to nearest marker.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_cos_timeline_groups_events_and_snaps_to_nearest_marker(qapp):
     from src.gui.gui_analysis import ConfigurationTimeline
     from src.services.analysis_features import ConfigurationChange
@@ -44,7 +56,16 @@ def test_cos_timeline_groups_events_and_snaps_to_nearest_marker(qapp):
     finally:
         timeline.close()
 
-
+# ==============================================================================================
+# Function: test_cos_timeline_draws_markers_with_painter
+# Description: Verifies cos timeline draws markers with painter.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_cos_timeline_draws_markers_with_painter(qapp):
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QImage, QPainter
@@ -66,7 +87,16 @@ def test_cos_timeline_draws_markers_with_painter(qapp):
     finally:
         widget.close()
 
-
+# ==============================================================================================
+# Function: test_hotspot_table_displays_exact_values_and_marks_overload
+# Description: Verifies hotspot table displays exact values and marks overload.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_hotspot_table_displays_exact_values_and_marks_overload(qapp):
     from src.gui.gui_analysis import HotspotExplorerDialog
     from src.services.analysis_features import Hotspot
@@ -92,7 +122,16 @@ def test_hotspot_table_displays_exact_values_and_marks_overload(qapp):
     finally:
         dialog.close()
 
-
+# ==============================================================================================
+# Function: test_hotspot_jump_emits_selected_window_not_an_approximation
+# Description: Verifies hotspot jump emits selected window not an approximation.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_hotspot_jump_emits_selected_window_not_an_approximation(qapp):
     from src.gui.gui_analysis import HotspotExplorerDialog
     from src.services.analysis_features import Hotspot
@@ -110,7 +149,16 @@ def test_hotspot_jump_emits_selected_window_not_an_approximation(qapp):
     finally:
         dialog.close()
 
-
+# ==============================================================================================
+# Function: test_empty_hotspot_dialog_disables_jump_button
+# Description: Verifies empty hotspot dialog disables jump button.
+#
+# Inputs:
+#   qapp                : Qapp used by the test [QApplication].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_empty_hotspot_dialog_disables_jump_button(qapp):
     from PySide6.QtWidgets import QPushButton
     from src.gui.gui_analysis import HotspotExplorerDialog

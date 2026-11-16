@@ -1,8 +1,3 @@
-"""2D/3D switcher consistency and lifecycle checks without native GL surfaces.
-
-The 3D context itself is not created: these tests exercise the actual state
-forwarding and the shutdown ordering that matters for macOS/Windows stability.
-"""
 from __future__ import annotations
 
 from importlib.util import find_spec
@@ -15,7 +10,13 @@ import pytest
 pytestmark = [pytest.mark.gui, pytest.mark.skipif(find_spec('PySide6') is None,
     reason='Qt is required for the map switcher tests')]
 
-
+# ==============================================================================================
+# Function: test_switcher_shutdown_is_idempotent_and_stops_both_maps
+# Description: Verifies switcher shutdown is idempotent and stops both maps.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_switcher_shutdown_is_idempotent_and_stops_both_maps():
     from src.gui.map_switcher import SectorMapSwitcher
     view = NS(_shutting_down=False, _prewarm_timer=Mock(), options_menu=Mock(),
@@ -28,7 +29,13 @@ def test_switcher_shutdown_is_idempotent_and_stops_both_maps():
     SectorMapSwitcher.shutdown(view)
     assert view.map_2d.shutdown.call_count == view.map_3d.shutdown.call_count == 1
 
-
+# ==============================================================================================
+# Function: test_switcher_shutdown_works_without_ever_creating_a_3d_canvas
+# Description: Verifies switcher shutdown works without ever creating a 3d canvas.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_switcher_shutdown_works_without_ever_creating_a_3d_canvas():
     from src.gui.map_switcher import SectorMapSwitcher
     view = NS(_shutting_down=False, _prewarm_timer=Mock(), options_menu=Mock(),
@@ -37,7 +44,16 @@ def test_switcher_shutdown_works_without_ever_creating_a_3d_canvas():
     view.map_2d.shutdown.assert_called_once()
     assert view._shutting_down
 
-
+# ====================================================================================================
+# Function: test_switcher_dispose_after_close_removes_native_gl_only_at_later_stage
+# Description: Verifies switcher dispose after close removes native gl only at later stage.
+#
+# Inputs:
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_switcher_dispose_after_close_removes_native_gl_only_at_later_stage(monkeypatch):
     from src.gui import map_switcher
     disposal = Mock()
@@ -53,7 +69,13 @@ def test_switcher_dispose_after_close_removes_native_gl_only_at_later_stage(monk
     assert disposal.call_args_list[0].args[0] is view_3d
     assert disposal.call_args_list[1].args[0] is anchor
 
-
+# ==============================================================================================
+# Function: test_switcher_prewarms_only_when_data_and_visible_view_are_ready
+# Description: Verifies switcher prewarms only when data and visible view are ready.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_switcher_prewarms_only_when_data_and_visible_view_are_ready():
     from src.gui.map_switcher import SectorMapSwitcher
     view = NS(_shutting_down=False, isVisible=lambda: True, _last_sectors=None,
@@ -67,7 +89,13 @@ def test_switcher_prewarms_only_when_data_and_visible_view_are_ready():
     SectorMapSwitcher._schedule_prewarm(view)
     assert view._prewarm_timer.start.call_count == 1
 
-
+# ==============================================================================================
+# Function: test_switcher_prewarm_preserves_initial_2d_fit_only_when_view_still_2d
+# Description: Verifies switcher prewarm preserves initial 2d fit only when view still 2d.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_switcher_prewarm_preserves_initial_2d_fit_only_when_view_still_2d():
     from src.gui.map_switcher import SectorMapSwitcher
     view2d, view3d = Mock(), Mock()
@@ -81,7 +109,13 @@ def test_switcher_prewarm_preserves_initial_2d_fit_only_when_view_still_2d():
     SectorMapSwitcher._restore_2d_fit_after_prewarm(view)
     assert view2d.fit_to_sectors.call_count == 1
 
-
+# ==============================================================================================
+# Function: test_mode_change_to_2d_restores_previous_card_space_and_hides_3d_options
+# Description: Verifies mode change to 2d restores previous card space and hides 3d options.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_mode_change_to_2d_restores_previous_card_space_and_hides_3d_options():
     from src.gui.map_switcher import SectorMapSwitcher
     two_d, three_d = Mock(), Mock()
@@ -97,7 +131,13 @@ def test_mode_change_to_2d_restores_previous_card_space_and_hides_3d_options():
     view.section_expanded_changed.emit.assert_called_once_with(False)
     view.view_changed.emit.assert_called_once()
 
-
+# ==============================================================================================
+# Function: test_3d_creation_failure_returns_to_2d_without_changing_current_map
+# Description: Verifies 3d creation failure returns to 2d without changing current map.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_creation_failure_returns_to_2d_without_changing_current_map():
     from src.gui.map_switcher import SectorMapSwitcher
     view = NS(map_3d=None, _prewarm_timer=Mock(), _create_3d=Mock(return_value=False),
@@ -106,7 +146,13 @@ def test_3d_creation_failure_returns_to_2d_without_changing_current_map():
     view.button_2d.setChecked.assert_called_once_with(True)
     view.stack.setCurrentWidget.assert_not_called()
 
-
+# ==============================================================================================
+# Function: test_mode_change_to_3d_replays_card_space_and_hides_2d_attribution
+# Description: Verifies mode change to 3d replays card space and hides 2d attribution.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_mode_change_to_3d_replays_card_space_and_hides_2d_attribution():
     from src.gui.map_switcher import SectorMapSwitcher
     two_d, three_d = Mock(), Mock()
@@ -121,7 +167,13 @@ def test_mode_change_to_3d_replays_card_space_and_hides_2d_attribution():
     view.section_expanded_changed.emit.assert_called_once_with(True)
     view.osm_attribution_2d.hide.assert_called_once()
 
-
+# ==============================================================================================
+# Function: test_new_sector_dataset_resets_selection_and_fans_out_to_both_maps
+# Description: Verifies new sector dataset resets selection and fans out to both maps.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_new_sector_dataset_resets_selection_and_fans_out_to_both_maps():
     from src.gui.map_switcher import SectorMapSwitcher
     two_d, three_d = Mock(), Mock()
@@ -138,7 +190,13 @@ def test_new_sector_dataset_resets_selection_and_fans_out_to_both_maps():
     assert two_d.set_sectors.call_args.args[:2] == (sectors, 350)
     three_d.set_sector_overlays_visible.assert_called_once_with(True)
 
-
+# ==============================================================================================
+# Function: test_switcher_forwards_copied_statuses_and_selected_sector_to_2d_and_3d
+# Description: Verifies switcher forwards copied statuses and selected sector to 2d and 3d.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_switcher_forwards_copied_statuses_and_selected_sector_to_2d_and_3d():
     from src.gui.map_switcher import SectorMapSwitcher
     two_d, three_d = Mock(), Mock()
@@ -152,7 +210,13 @@ def test_switcher_forwards_copied_statuses_and_selected_sector_to_2d_and_3d():
     two_d.highlight_sector.assert_called_once_with('CORE')
     three_d.highlight_sector.assert_called_once_with('CORE')
 
-
+# ==============================================================================================
+# Function: test_entry_data_and_playback_are_forwarded_to_both_map_states
+# Description: Verifies entry data and playback are forwarded to both map states.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_entry_data_and_playback_are_forwarded_to_both_map_states():
     from src.gui.map_switcher import SectorMapSwitcher
     when = datetime(2016, 7, 28, 10)
@@ -167,8 +231,18 @@ def test_entry_data_and_playback_are_forwarded_to_both_map_states():
     assert view._playback_interval_ms == 1250
     three_d.set_playback.assert_called_once_with(1250)
 
-
 @pytest.mark.parametrize('in_3d', [False, True])
+
+# ==============================================================================================
+# Function: test_reserved_card_area_is_applied_only_to_visible_map
+# Description: Verifies reserved card area is applied only to visible map.
+#
+# Inputs:
+#   in_3d               : In 3d used by the test [bool].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_reserved_card_area_is_applied_only_to_visible_map(in_3d):
     from src.gui.map_switcher import SectorMapSwitcher
     two_d, three_d = Mock(), Mock()
@@ -183,7 +257,13 @@ def test_reserved_card_area_is_applied_only_to_visible_map(in_3d):
         two_d.set_card_reserved_space.assert_called_with(180)
         three_d.set_card_reserved_space.assert_called_with(0)
 
-
+# ==============================================================================================
+# Function: test_3d_expanded_section_is_false_when_switcher_is_2d
+# Description: Verifies 3d expanded section is false when switcher is 2d.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_3d_expanded_section_is_false_when_switcher_is_2d():
     from src.gui.map_switcher import SectorMapSwitcher
     view = NS(is_3d=lambda: False, map_3d=Mock())

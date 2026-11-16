@@ -1,8 +1,3 @@
-"""System-level acceptance of the complete headless application calculation path.
-
-Unlike unit/component tests, these tests use real temporary ARE/SLS/SPC/CFG/COS/
-SO6/CSV/TXT files, the production parsers, builder, detector and exporters.
-"""
 import csv
 from datetime import timedelta
 
@@ -17,14 +12,32 @@ from tests.conftest import DAY, at
 
 pytestmark = pytest.mark.system
 
-
+# ==============================================================================================
+# Function: _read_csv
+# Description: Provides a test helper for read csv.
+#
+# Inputs:
+#   path                : Path to the input or output file [Path].
+#
+# Outputs:
+#   return              : Value produced by the helper [None].
+# ==============================================================================================
 def _read_csv(path):
     with path.open(newline="", encoding="utf-8") as file:
         return list(csv.DictReader(file, delimiter=";"))
 
-
+# ==============================================================================================
+# Function: test_from_all_raw_files_to_four_reproducible_trajectory_entries
+# Description: Verifies from all raw files to four reproducible trajectory entries.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_from_all_raw_files_to_four_reproducible_trajectory_entries(synthetic_pipeline, tmp_path):
-    # Exercises ALL loading stages, config-dependent 3D geometry, and CSV output.
     scenario = synthetic_pipeline
     entries = scenario["entries"]
     assert len(scenario["trajectories"]) == 6
@@ -37,7 +50,17 @@ def test_from_all_raw_files_to_four_reproducible_trajectory_entries(synthetic_pi
         assert row["Date"] == "2016-07-28"
         assert int(row["Duration_s"]) == 600
 
-
+# ==============================================================================================
+# Function: test_window_and_day_demand_export_are_consistent
+# Description: Verifies window and day demand export are consistent.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_window_and_day_demand_export_are_consistent(synthetic_pipeline, tmp_path):
     data = synthetic_pipeline
     index = EntryWindowIndex(data["entries"])
@@ -56,10 +79,19 @@ def test_window_and_day_demand_export_are_consistent(synthetic_pipeline, tmp_pat
     assert len(window_csv) == 1
     assert window_csv[0]["Overloaded"] == "YES"
     assert [row for row in daily_csv if row["WindowStart"] == "2016-07-28 10:30:00"] == window_csv
-    assert len(daily_rows) == 8  # 09:00, 09:15, ... 10:45; CORE closed at 11:00
+    assert len(daily_rows) == 8
     assert all(row["Sector"] == "CORE" for row in daily_csv)
 
-
+# ==============================================================================================
+# Function: test_detector_demand_and_export_use_compatible_active_periods
+# Description: Verifies detector demand and export use compatible active periods.
+#
+# Inputs:
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_detector_demand_and_export_use_compatible_active_periods(synthetic_pipeline):
     scenario = synthetic_pipeline
     active = active_intervals_by_sector(scenario["airspace"])

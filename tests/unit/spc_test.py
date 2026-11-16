@@ -5,7 +5,6 @@ from datetime import date
 
 from src.parsers.spc_parser import parse_spc
 
-
 SPC_CONTENT = """#;AIRSPACE;2;383;20140206;20140305;4082;EAR_P
 A;BENELUX;EB/EH;AREA;2;_
 S;EB;NAS
@@ -19,7 +18,16 @@ S;EKVGCTR;AUA
 S;ENJACTR;AUA
 """
 
-
+# ==============================================================================================
+# Function: test_parse_spc_header
+# Description: Verifies parse spc header.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_spc_header(tmp_path):
     file_path = tmp_path / "test.spc"
     file_path.write_text(SPC_CONTENT)
@@ -36,7 +44,16 @@ def test_parse_spc_header(tmp_path):
     assert header.number_of_records == 4082
     assert header.datasource == "EAR_P"
 
-
+# ==============================================================================================
+# Function: test_parse_spc_airspaces
+# Description: Verifies parse spc airspaces.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_spc_airspaces(tmp_path):
     file_path = tmp_path / "test.spc"
     file_path.write_text(SPC_CONTENT)
@@ -61,7 +78,16 @@ def test_parse_spc_airspaces(tmp_path):
     assert benelux.sub_airspaces[1].name == "EH"
     assert benelux.sub_airspaces[1].airspace_type == "NAS"
 
-
+# ==============================================================================================
+# Function: test_spc_name_with_spaces
+# Description: Verifies spc name with spaces.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_spc_name_with_spaces(tmp_path):
     file_path = tmp_path / "test.spc"
     file_path.write_text(SPC_CONTENT)
@@ -77,7 +103,16 @@ def test_spc_name_with_spaces(tmp_path):
     assert bicc.sub_airspaces[0].name == "BIRDCTA"
     assert bicc.sub_airspaces[-1].name == "ENJACTR"
 
-
+# ==============================================================================================
+# Function: test_spc_invalid_sub_airspace
+# Description: Verifies spc invalid sub airspace.
+#
+# Inputs:
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_spc_invalid_sub_airspace(tmp_path):
     content = """#;AIRSPACE;2;383;20140206;20140305;1;EAR_P
 A;TEST;Test;AREA;1;_
@@ -90,6 +125,13 @@ X;ABC;NAS
     with pytest.raises(ValueError):
         parse_spc(file_path)
 
+# ==============================================================================================
+# Function: test_parse_spc_on_real_project_file
+# Description: Verifies parse spc on real project file.
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ==============================================================================================
 def test_parse_spc_on_real_project_file():
     real_file = Path("data/Airspace_1608.spc")
 
@@ -98,13 +140,10 @@ def test_parse_spc_on_real_project_file():
 
     result = parse_spc(real_file)
 
-    # Real file has no full header
     assert result.header is None
 
-    # First line contains the NM AIRAC cycle
     assert result.airac_cycle == 6164
 
-    # File must contain airspaces
     assert len(result.airspaces) > 0
 
     first = result.airspaces[0]
@@ -115,7 +154,6 @@ def test_parse_spc_on_real_project_file():
     assert first.airspace_type == "AREA"
     assert first.number_of_sub_airspaces == 24
 
-    # Real file does not provide category
     assert first.category is None
 
     for airspace in result.airspaces:

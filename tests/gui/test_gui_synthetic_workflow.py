@@ -1,8 +1,3 @@
-"""System/GUI acceptance: real file import and CSV buttons with tiny known data.
-
-Qt is real; only the asynchronous worker is substituted with its already
-verified deterministic fixture so this test needs neither network nor timing.
-"""
 from __future__ import annotations
 
 import csv
@@ -18,7 +13,19 @@ if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.env
 pytestmark = [pytest.mark.gui, pytest.mark.system,
               pytest.mark.skipif(find_spec('PySide6') is None, reason='PySide6 unavailable')]
 
-
+# ====================================================================================================
+# Function: test_files_to_gui_to_csv_workflow
+# Description: Verifies files to gui to csv workflow.
+#
+# Inputs:
+#   synthetic_files     : Synthetic files used by the test [dict[str, Path]].
+#   synthetic_pipeline  : Synthetic data and objects used by the test [dict[str, object]].
+#   tmp_path            : Temporary directory provided by pytest [Path].
+#   monkeypatch         : Pytest helper for replacing attributes during the test [pytest.MonkeyPatch].
+#
+# Outputs:
+#   return              : Test function completion status [None].
+# ====================================================================================================
 def test_files_to_gui_to_csv_workflow(synthetic_files, synthetic_pipeline, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
     import src.gui.main_window as gui_module
@@ -26,8 +33,6 @@ def test_files_to_gui_to_csv_workflow(synthetic_files, synthetic_pipeline, tmp_p
     app = QApplication.instance() or QApplication([])
     window = gui_module.MainWindow()
     try:
-        # Preserve the real load_data() path; skip only QThread scheduling,
-        # since its detector result is independently verified in system tests.
         worker_calls = []
         monkeypatch.setattr(window, 'start_entry_calculation', lambda: worker_calls.append(True))
         monkeypatch.setattr(gui_module, 'QMessageBox', SimpleNamespace(
@@ -44,8 +49,6 @@ def test_files_to_gui_to_csv_workflow(synthetic_files, synthetic_pipeline, tmp_p
         assert window.pages.currentWidget() is window.overview_page
         assert '6 trajectories loaded' in window.airspace_status.toolTip()
 
-        # Simulate successful entry-worker completion with the exact four
-        # entries already validated against the parser/geometry fixtures.
         window.entries_calculated(synthetic_pipeline['entries'])
         assert len(window.entries) == 4
         assert window.entry_index is not None
@@ -54,7 +57,7 @@ def test_files_to_gui_to_csv_workflow(synthetic_files, synthetic_pipeline, tmp_p
 
         window.centre_input.setCurrentText('TESTACC')
         window.flight_level_input.setValue(300)
-        window.time_slider.setValue(600)  # 10:00, first CORE entry in this hour
+        window.time_slider.setValue(600)
         window.window_input.setValue(30)
         window.refresh_active_sectors()
         names = [window.sector_table.item(row, 0).text()
@@ -64,8 +67,6 @@ def test_files_to_gui_to_csv_workflow(synthetic_files, synthetic_pipeline, tmp_p
         assert window.sector_table.item(0, 1).text() == '1'
         assert window.sector_table.item(0, 2).text() == '1'
 
-        # Act through the *real GUI export methods*, replacing only the file
-        # chooser, and compare the resulting CSV contents.
         output = tmp_path / 'selected.csv'
         monkeypatch.setattr(gui_module, 'QFileDialog', SimpleNamespace(
             getSaveFileName=lambda *args: (str(output), 'CSV files (*.csv)')))
