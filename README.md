@@ -328,7 +328,3 @@ python -m pytest tests/ `
 ```
 
 Code coverage measures **which statements are executed**, not whether all requirements have been validated or whether all executed behaviours are correct. Test success, code coverage and requirements traceability should be reported separately.
-
-### Manual acceptance and cross-platform validation
-
-Automated GUI tests do not fully verify the final on-screen appearance, graphics-driver behaviour or desktop lifecycle. Before claiming full V-model validation, record manual checks for the 2D/3D view, mouse zoom and pan, 360° rotation, vertical sections, overlapping information cards, export actions and clean application shutdown. Repeat the relevant checks on **macOS and Windows** to confirm cross-platform compatibility.
