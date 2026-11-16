@@ -263,6 +263,8 @@ Both `--run-gui` and `--run-full-dataset` are project-specific pytest options de
 
 Install the project dependencies, including `pytest-cov`, with `python -m pip install -r requirements.txt`. To execute the entire automated suite and measure coverage of everything under `src/`:
 
+macOS:
+
 ```bash
 python -m pytest tests/ \
   --run-gui \
@@ -272,13 +274,34 @@ python -m pytest tests/ \
   --cov-report=html
 ```
 
-The terminal report shows coverage by module, while the detailed HTML report is generated in `htmlcov/index.html`. On macOS, open it with:
+Windows:
+
+```bash
+python -m pytest tests/ `
+  --run-gui `
+  --run-full-dataset `
+  --cov=src `
+  --cov-report=term-missing `
+  --cov-report=html
+```
+
+The terminal report shows coverage by module, while the detailed HTML report is generated in `htmlcov/index.html`. Open it with:
+
+macOS
 
 ```bash
 open htmlcov/index.html
 ```
 
+Windows:
+
+```bash
+ii htmlcov/index.html
+```
+
 To measure **backend coverage separately** from the graphical interface:
+
+macOS:
 
 ```bash
 python -m pytest tests/ \
@@ -287,7 +310,21 @@ python -m pytest tests/ \
   --cov=src.models \
   --cov=src.parsers \
   --cov=src.services \
-  --cov-report=term-missing
+  --cov-report=term-missing \
+  --cov-report=html
+```
+
+Windows:
+
+```bash
+python -m pytest tests/ `
+  --run-gui `
+  --run-full-dataset `
+  --cov=src.models `
+  --cov=src.parsers `
+  --cov=src.services `
+  --cov-report=term-missing `
+  --cov-report=html
 ```
 
 Code coverage measures **which statements are executed**, not whether all requirements have been validated or whether all executed behaviours are correct. Test success, code coverage and requirements traceability should be reported separately.
