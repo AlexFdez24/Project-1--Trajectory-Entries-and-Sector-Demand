@@ -92,8 +92,6 @@ The supplied dataset includes the following inputs:
 | `CSV` | `capacity_sector_level.csv`   | Sector capacity information                |
 | `TXT` | `accs.txt`                    | ACC selection / filtering                  |
 
-![dataLoad](dataLoad.png)
-
 ### 2. Configure the analysis
 
 In **Overview**, select the date, time, centre and flight level, and adjust the entry-detection and demand parameters.
