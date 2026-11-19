@@ -249,13 +249,11 @@ Run the GUI tests on a machine with PySide6 and an available desktop session:
 python -m pytest tests/gui/ --run-gui -v
 ```
 
-Run the optional full-dataset regression test, which checks the baseline of **25,505 detected entries** for the supplied input dataset with a minimum sector time of **30 s** and reentry time of **60 s**:
+Run the optional full-dataset test, which checks that the supplied SO6 dataset can be processed and produces entries with valid exit times and durations. It uses a minimum sector time of **30 s** and a reentry time of **60 s**:
 
 ```bash
 python -m pytest tests/system/ --run-full-dataset -v
 ```
-
-The 25,505-entry baseline is a **regression reference**, not independent proof that the result matches an external ground truth.
 
 Both `--run-gui` and `--run-full-dataset` are project-specific pytest options defined in `tests/conftest.py`. Without them, the relevant opt-in tests may be reported as **SKIPPED** rather than failed.
 
