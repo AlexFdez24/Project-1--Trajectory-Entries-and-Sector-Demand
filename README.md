@@ -104,7 +104,9 @@ In **Overview**, select the date, time, centre and flight level, and adjust the 
 | Step                   |       `5 min` | Time increment for demand sampling and timeline navigation |
 | Flight level           |       `FL350` | Altitude level shown in the sector views                   |
 
-For the example dataset, a useful analysis scenario is **28 July 2016 at 10:00**, using the parameter values above. The selected date and time can be changed in the interface.
+The selected flight level determines which sectors are displayed. Demand for a displayed sector includes entries at all flight levels within that sector.
+
+**Quick check.** Load the default files and, in **Overview**, select **28 July 2016 at 08:50 UTC**, **All centres** and **FL350**. Use a **60-minute window**, a **5-minute step**, a **30-second minimum time in sector** and a **60-second reentry time**. Sector **LECBP1U** should show **48 entries** against a capacity of **41** for the 08:50–09:50 window, or approximately **117% utilisation**.
 
 ### 3. Explore the results
 
@@ -259,70 +261,20 @@ Both `--run-gui` and `--run-full-dataset` are project-specific pytest options de
 
 ### Measuring code coverage
 
-Install the project dependencies, including `pytest-cov`, with `python -m pip install -r requirements.txt`. To execute the entire automated suite and measure coverage of everything under `src/`:
+Run these commands from the project root with the virtual environment activated. The same commands work in macOS and PowerShell.
 
-macOS:
-
-```bash
-python -m pytest tests/ \
-  --run-gui \
-  --run-full-dataset \
-  --cov=src \
-  --cov-report=term-missing \
-  --cov-report=html
-```
-
-Windows:
+**Overall coverage** includes all modules under `src/`, including the GUI.
 
 ```bash
-python -m pytest tests/ `
-  --run-gui `
-  --run-full-dataset `
-  --cov=src `
-  --cov-report=term-missing `
-  --cov-report=html
+python -m pytest tests/ --run-gui --run-full-dataset --cov=src --cov-report=term-missing --cov-report=html:htmlcov_overall
 ```
 
-The terminal report shows coverage by module, while the detailed HTML report is generated in `htmlcov/index.html`. Open it with:
-
-macOS
+**Backend coverage** includes the models, parsers and services.
 
 ```bash
-open htmlcov/index.html
+python -m pytest tests/ --run-gui --run-full-dataset --cov=src.models --cov=src.parsers --cov=src.services --cov-report=term-missing --cov-report=html:htmlcov_backend
 ```
 
-Windows:
-
-```bash
-ii htmlcov/index.html
-```
-
-To measure **backend coverage separately** from the graphical interface:
-
-macOS:
-
-```bash
-python -m pytest tests/ \
-  --run-gui \
-  --run-full-dataset \
-  --cov=src.models \
-  --cov=src.parsers \
-  --cov=src.services \
-  --cov-report=term-missing \
-  --cov-report=html
-```
-
-Windows:
-
-```bash
-python -m pytest tests/ `
-  --run-gui `
-  --run-full-dataset `
-  --cov=src.models `
-  --cov=src.parsers `
-  --cov=src.services `
-  --cov-report=term-missing `
-  --cov-report=html
-```
+Both runs show coverage by module in the terminal. Open `htmlcov_overall/index.html` or `htmlcov_backend/index.html` in a browser to inspect the corresponding report.
 
 Code coverage measures **which statements are executed**, not whether all requirements have been validated or whether all executed behaviours are correct. Test success, code coverage and requirements traceability should be reported separately.
